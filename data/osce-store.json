@@ -5,6 +5,8 @@
     "pinHash": "03130ccd478588079f1b4452e6eada3c564d8d845b91edd60cf9d7ffa4c60fb5305197fcf61c77c339d0236b0173b57afd2181d63ca1805849c3a00c86f0789c",
     "claimedAt": "2026-12-03T00:00:00.000Z"
   },
+  "superAdminCredential": null,
+  "kocAccounts": [],
   "sharedExaminerCredential": {
     "username": "dosen",
     "name": "Dosen Penguji",
@@ -22,6 +24,21 @@
       "divisor": 12,
       "passingGrade": 75,
       "minPassStations": 4,
+      "examDate": "2026-12-15",
+      "enabledSessions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "activeExamDate": "2026-12-15",
+      "activeSession": 1,
       "stations": [
         {
           "id": "radiologi-stase-1",
@@ -32,7 +49,11 @@
             3,
             4,
             6
-          ]
+          ],
+          "liveExaminerId": "exm-92be1332",
+          "liveExaminerName": "Dosen Uji Sinkron",
+          "liveExaminerReason": null,
+          "liveExaminerUpdatedAt": "2026-12-15T06:25:56.286Z"
         },
         {
           "id": "radiologi-stase-2",
@@ -89,7 +110,8 @@
             6
           ]
         }
-      ]
+      ],
+      "activeQuestionPackage": ""
     },
     "trp": {
       "prodiId": "trp",
@@ -101,6 +123,21 @@
       "divisor": 12,
       "passingGrade": 75,
       "minPassStations": 4,
+      "examDate": "2026-12-15",
+      "enabledSessions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "activeExamDate": "2026-12-15",
+      "activeSession": 1,
       "stations": [
         {
           "id": "trp-stase-1",
@@ -179,15 +216,50 @@
             6
           ]
         }
-      ]
+      ],
+      "activeQuestionPackage": ""
     }
   },
   "students": [],
   "groups": [],
   "examiners": [],
   "plotting": [],
+  "examinerSchedules": [],
   "scores": [],
+  "questionEvaluations": [],
   "notifications": [],
+  "pauseLogs": [
+    {
+      "id": "pause-1797315957861-750c87",
+      "prodiId": "radiologi",
+      "prodiName": "Prodi Radiologi",
+      "stationId": "radiologi-stase-1",
+      "stationOrder": 1,
+      "stationName": "Stase 1: Stase 1",
+      "groupId": "grp-radiologi-44ec7857",
+      "groupName": "UjiSync 1",
+      "examinerId": "exm-92be1332",
+      "examinerName": "Dosen Uji Sinkron",
+      "reason": "Uji alur pause dosen ke KOC dan Tim IT",
+      "pausedAt": "2026-12-15T06:25:57.861Z",
+      "status": "RESOLVED",
+      "kocReply": "Siap, kendala teknis sudah ditangani Tim IT.",
+      "kocReplyBy": "Tim IT (it)",
+      "kocRepliedAt": "2026-12-15T06:25:58.117Z",
+      "replies": [
+        {
+          "id": "reply-1797315958117-12c602",
+          "senderName": "Tim IT (it)",
+          "senderRole": "admin",
+          "message": "Siap, kendala teknis sudah ditangani Tim IT.",
+          "createdAt": "2026-12-15T06:25:58.117Z"
+        }
+      ],
+      "resolvedAt": "2026-12-15T06:25:58.372Z",
+      "resolvedBy": "KOC (KOC)",
+      "updatedAt": "2026-12-15T06:25:58.372Z"
+    }
+  ],
   "questionBank": [],
   "activeQuestionIds": {
     "radiologi": {},
@@ -202,25 +274,41 @@
       "prodiId": "radiologi",
       "readDuration": 60,
       "examDuration": 420,
+      "transitionDuration": 10,
       "totalRotations": 7,
       "autoAdvanceRotation": true,
+      "voiceAnnouncementMode": "central_only",
+      "voiceLanguage": "id",
+      "status": "IDLE",
+      "rotation": 1,
       "currentRotation": 1,
       "phase": "IDLE",
       "previousPhase": null,
+      "startedAt": 0,
+      "phaseDurationSeconds": 60,
+      "remainingSecondsOnPause": 60,
       "remainingSeconds": 60,
       "pausedBy": null,
-      "lastUpdatedAt": 1796272497676,
+      "lastUpdatedAt": 1797315958628,
       "lastBellEvent": null
     },
     "trp": {
       "prodiId": "trp",
       "readDuration": 60,
       "examDuration": 420,
+      "transitionDuration": 10,
       "totalRotations": 8,
       "autoAdvanceRotation": true,
+      "voiceAnnouncementMode": "central_only",
+      "voiceLanguage": "id",
+      "status": "IDLE",
+      "rotation": 1,
       "currentRotation": 1,
       "phase": "IDLE",
       "previousPhase": null,
+      "startedAt": 0,
+      "phaseDurationSeconds": 60,
+      "remainingSecondsOnPause": 60,
       "remainingSeconds": 60,
       "pausedBy": null,
       "lastUpdatedAt": 1796272497676,

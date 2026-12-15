@@ -1,6 +1,6 @@
 export type ProdiId = 'radiologi' | 'trp';
 
-export type UserRole = 'admin' | 'examiner';
+export type UserRole = 'admin' | 'examiner' | 'it';
 
 export type GlobalRatingCode = 'S' | 'L' | 'B' | 'TL';
 
@@ -381,6 +381,7 @@ export interface KocAccount {
   id: string;
   username: string;
   fullName: string;
+  role?: 'admin' | 'it';
   prodiScope: KocProdiScope;
   active: boolean;
   pinMask?: string;

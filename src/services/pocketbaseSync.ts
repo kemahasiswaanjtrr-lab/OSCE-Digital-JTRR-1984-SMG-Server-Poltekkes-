@@ -83,6 +83,7 @@ export interface KocAccountRecord {
   username: string;
   displayName: string;
   fullName?: string;
+  role?: 'admin' | 'it';
   prodiScope: 'all' | 'radiologi' | 'trp';
   active: boolean;
   pinMask?: string;
@@ -1858,6 +1859,7 @@ export async function upsertKocAccountInPocketBase(
     id?: string;
     username: string;
     displayName: string;
+    role?: 'admin' | 'it';
     prodiScope: 'all' | 'radiologi' | 'trp';
     active: boolean;
     notes?: string;
@@ -1873,6 +1875,7 @@ export async function upsertKocAccountInPocketBase(
   await upsertByDocKey('koc_accounts', docKey, {
     username: nonEmptyStr(account.username, 80, 'KOC'),
     fullName: nonEmptyStr(account.displayName, 120, 'KOC'),
+    role: account.role === 'it' ? 'it' : 'admin',
     prodiScope,
     active: Boolean(account.active),
     notes: trimStr(account.notes ?? '', 300),
@@ -1940,6 +1943,7 @@ export async function loadAdminMonitorPortalSnapshot(
     username: String(d.username || ''),
     displayName: String(d.fullName || d.displayName || d.username || ''),
     fullName: String(d.fullName || d.displayName || d.username || ''),
+    role: d.role === 'it' ? 'it' : 'admin',
     prodiScope:
       d.prodiScope === 'radiologi' || d.prodiScope === 'trp' ? d.prodiScope : 'all',
     active: d.active !== false,

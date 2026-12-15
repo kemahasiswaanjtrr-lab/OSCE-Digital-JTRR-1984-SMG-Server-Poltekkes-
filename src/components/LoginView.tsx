@@ -90,7 +90,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 }) => {
   const [entryMode, setEntryMode] = useState<'staff' | 'pb_admin' | 'monitor'>('staff');
   const [prodiId, setProdiId] = useState<ProdiId>('radiologi');
-  const [role, setRole] = useState<UserRole>('admin');
+  const [role, setRole] = useState<UserRole>(adminConfigured ? 'examiner' : 'admin');
   const [username, setUsername] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -140,13 +140,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
             />
             <div className="flex flex-col leading-tight">
               <span className="font-display font-extrabold text-base sm:text-lg tracking-tight text-slate-900">
-                OSCE DIGITAL
+                ROAD
               </span>
-              <span className="text-xs sm:text-[13px] font-semibold text-slate-700">
-                Jurusan Teknik Radiodiagnostik dan Radioterapi
+              <span className="text-xs sm:text-[13px] font-semibold text-teal-800">
+                Radiology OSCE Assessment Dashboard
               </span>
-              <span className="text-[11px] sm:text-xs font-medium text-teal-800">
-                Poltekkes Kemenkes Semarang
+              <span className="text-[11px] sm:text-xs font-medium text-slate-600">
+                Jurusan Teknik Radiodiagnostik dan Radioterapi · Poltekkes Kemenkes Semarang
               </span>
             </div>
           </div>
@@ -162,7 +162,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                KOC / Penguji
+                Dosen / KOC / Tim IT
               </button>
               <button
                 type="button"
@@ -247,11 +247,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
             {/* Left Informational Column */}
             <div className="lg:col-span-5 bg-slate-900 text-slate-100 p-6 sm:p-8 flex flex-col justify-between gap-8">
               <div className="space-y-4">
-                <p className="text-xs font-medium text-teal-300 tracking-wide">
-                  Sistem Penilaian Terintegrasi
+                <p className="text-xs font-semibold text-teal-300 tracking-wide">
+                  ROAD · Sistem Penilaian Terintegrasi
                 </p>
                 <h1 className="text-2xl sm:text-3xl font-bold text-white leading-tight">
-                  Ujian OSCE Digital Prodi Radiologi &amp; TRP
+                  Radiology OSCE Assessment Dashboard
                 </h1>
                 <p className="text-sm text-slate-300 leading-relaxed">
                   Kelola konfigurasi stase per program studi Radiologi &amp; TRP, timer hitung mundur serentak,
@@ -324,14 +324,28 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   <label className="block text-sm font-semibold text-slate-700 mb-2">
                     2. Pilih Peran
                   </label>
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRole('examiner');
+                        setError(null);
+                      }}
+                      className={`min-h-11 px-3 py-2.5 rounded-xl border text-sm font-semibold transition-colors cursor-pointer ${
+                        role === 'examiner'
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      Dosen
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
                         setRole('admin');
                         setError(null);
                       }}
-                      className={`min-h-11 px-4 py-2.5 rounded-xl border text-sm font-semibold transition-colors cursor-pointer ${
+                      className={`min-h-11 px-3 py-2.5 rounded-xl border text-sm font-semibold transition-colors cursor-pointer ${
                         role === 'admin'
                           ? 'border-slate-900 bg-slate-900 text-white'
                           : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -342,16 +356,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setRole('examiner');
+                        setRole('it');
                         setError(null);
                       }}
-                      className={`min-h-11 px-4 py-2.5 rounded-xl border text-sm font-semibold transition-colors cursor-pointer ${
-                        role === 'examiner'
+                      className={`min-h-11 px-3 py-2.5 rounded-xl border text-sm font-semibold transition-colors cursor-pointer ${
+                        role === 'it'
                           ? 'border-slate-900 bg-slate-900 text-white'
                           : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                       }`}
                     >
-                      Dosen Penguji
+                      Tim IT
                     </button>
                   </div>
                 </div>
@@ -372,7 +386,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       autoComplete="username"
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
-                      placeholder={role === 'admin' ? 'KOC' : 'Username penguji'}
+                      placeholder={
+                        role === 'examiner' ? 'Username dosen' : role === 'admin' ? 'KOC' : 'it'
+                      }
                       className="w-full min-h-11 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
                     />
                   </div>

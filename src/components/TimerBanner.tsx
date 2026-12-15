@@ -151,6 +151,7 @@ export const TimerBanner: React.FC<TimerBannerProps> = ({
   onAdminConfig,
   onEmergencyPause,
 }) => {
+  const isTimerController = role === 'admin' || role === 'it';
   const [muted, setMuted] = useState(false);
   const [audioActivated, setAudioActivated] = useState(false);
   const [lastAnnouncement, setLastAnnouncement] = useState<string | null>(null);
@@ -237,11 +238,11 @@ export const TimerBanner: React.FC<TimerBannerProps> = ({
       lastBellSeqRef.current = seq;
 
       const allowExaminerAudio = effectiveVoiceMode === 'all_devices';
-      const playBell = !muted && (role === 'admin' || allowExaminerAudio);
+      const playBell = !muted && (isTimerController || allowExaminerAudio);
       const playVoice =
         !muted &&
         effectiveVoiceMode !== 'off' &&
-        (role === 'admin' || allowExaminerAudio);
+        (isTimerController || allowExaminerAudio);
 
       const spoken = playOsceCue(type, {
         playBell,
@@ -524,7 +525,7 @@ export const TimerBanner: React.FC<TimerBannerProps> = ({
 
         {/* Right: Role-Scoped Controls */}
         <div className="flex flex-wrap items-center gap-2.5">
-          {role === 'admin' || effectiveVoiceMode === 'all_devices' ? (
+          {isTimerController || effectiveVoiceMode === 'all_devices' ? (
             <button
               type="button"
               onClick={() => {
@@ -555,7 +556,7 @@ export const TimerBanner: React.FC<TimerBannerProps> = ({
             </div>
           )}
 
-          {role === 'admin' ? (
+          {isTimerController ? (
             <>
               <div className="flex flex-col items-start gap-1">
                 <button
@@ -697,8 +698,8 @@ export const TimerBanner: React.FC<TimerBannerProps> = ({
         </div>
       </div>
 
-      {/* KOC 6-Stage Speaker & TTS Announcement Test Panel */}
-      {role === 'admin' && showVoiceTester && (
+      {/* KOC / Tim IT 6-Stage Speaker & TTS Announcement Test Panel */}
+      {isTimerController && showVoiceTester && (
         <div className="mt-4 pt-4 border-t border-slate-200 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -776,8 +777,8 @@ export const TimerBanner: React.FC<TimerBannerProps> = ({
         </div>
       )}
 
-      {/* Admin Timer Config Drawer */}
-      {role === 'admin' && showConfig && (
+      {/* Admin / Tim IT Timer Config Drawer */}
+      {isTimerController && showConfig && (
         <form
           onSubmit={handleSaveConfig}
           className="mt-4 pt-4 border-t border-slate-200 space-y-3"

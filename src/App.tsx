@@ -393,8 +393,11 @@ export default function App() {
           const restoredUser = sessionData.user as AuthUser;
           setToken(sessionData.token);
           setUser(restoredUser);
-          if (restoredUser.role === 'admin') {
+          if (restoredUser.role === 'admin' || restoredUser.role === 'it') {
             setAdminWorkspaceProdi(getInitialAdminProdi(restoredUser.prodiId));
+            if (restoredUser.role === 'it') {
+              setAdminTab('timer');
+            }
           } else {
             setAdminWorkspaceProdi(restoredUser.prodiId);
           }
@@ -683,7 +686,7 @@ export default function App() {
             if (pauseLog) {
               if (
                 tokenRef.current &&
-                userRef.current?.role === 'admin' &&
+                (userRef.current?.role === 'admin' || userRef.current?.role === 'it') &&
                 pauseLog.status === 'ACTIVE' &&
                 !seenPauseAlertIdsRef.current.has(pauseLog.id)
               ) {
@@ -771,8 +774,11 @@ export default function App() {
     setUser(newUser);
     setAdminConfigured(true);
     setAdminWorkspaceProdi(newUser.prodiId);
-    if (newUser.role === 'admin') {
+    if (newUser.role === 'admin' || newUser.role === 'it') {
       saveAdminProdi(newUser.prodiId);
+      if (newUser.role === 'it') {
+        setAdminTab('timer');
+      }
     }
   };
 
@@ -1282,7 +1288,12 @@ export default function App() {
         return;
       }
 
-      const initialState = appStateRef.current || pbAdminStateRef.current;
+      const getAuthoritativeState = () =>
+        userRef.current?.role === 'admin' && appStateRef.current
+          ? appStateRef.current
+          : pbAdminStateRef.current;
+
+      const initialState = getAuthoritativeState();
       if (!initialState) {
         if (!silent) {
           setPbMessage({
@@ -1304,7 +1315,7 @@ export default function App() {
 
         do {
           pendingResyncRef.current = false;
-          const currentState = appStateRef.current || pbAdminStateRef.current;
+          const currentState = getAuthoritativeState();
           if (!currentState) break;
 
           const result = await syncAppStateToPocketBase(currentState, pbUser);
@@ -1315,7 +1326,10 @@ export default function App() {
           setLastSyncedAt(result.syncedAt);
           setCloudCounts(result.counts);
 
-          const syncToken = tokenRef.current || pbAdminTokenRef.current;
+          const syncToken =
+            userRef.current?.role === 'admin' && tokenRef.current
+              ? tokenRef.current
+              : pbAdminTokenRef.current;
           if (syncToken) {
             void fetch('/api/admin/mark-cloud-synced', {
               method: 'POST',
@@ -1727,7 +1741,10 @@ export default function App() {
         return;
       }
 
-      const currentState = appStateRef.current || pbAdminStateRef.current;
+      const currentState =
+        userRef.current?.role === 'admin' && appStateRef.current
+          ? appStateRef.current
+          : pbAdminStateRef.current;
       if (!currentState) {
         if (document.visibilityState === 'visible') {
           void fetchCloudCounts()
@@ -1757,8 +1774,10 @@ export default function App() {
     handleSyncToPocketBase,
   ]);
 
-  // Sync Runtime Rotation Timer Anchor to PocketBase ONLY on status / phase / rotation / startedAt / activeGroup transitions
+  // Sync Runtime Rotation Timer Anchor to PocketBase ONLY on status / phase / rotation / startedAt / activeGroup transitions (KOC & Tim IT)
   useEffect(() => {
+    const activeRole = userRef.current?.role;
+    if (activeRole !== 'admin' && activeRole !== 'it') return;
     const state = appStateRef.current;
     if (!state) return;
     (['radiologi', 'trp'] as ProdiId[]).forEach((pid) => {
@@ -1825,7 +1844,7 @@ export default function App() {
       prodiId: user.role === 'examiner' ? user.prodiId : undefined,
       onLogs: (incomingLogs) => {
         if (incomingLogs.length === 0) return;
-        if (userRef.current?.role === 'admin') {
+        if (userRef.current?.role === 'admin' || userRef.current?.role === 'it') {
           for (const pl of incomingLogs) {
             if (pl.status === 'ACTIVE' && !seenPauseAlertIdsRef.current.has(pl.id)) {
               seenPauseAlertIdsRef.current.add(pl.id);
@@ -1917,7 +1936,7 @@ export default function App() {
   if (!authStatusLoaded) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
-        Memuat sistem OSCE Digital...
+        Memuat sistem ROAD — Radiology OSCE Assessment Dashboard...
       </div>
     );
   }
@@ -1972,7 +1991,8 @@ export default function App() {
     );
   }
 
-  const activeProdiId: ProdiId = user.role === 'admin' ? adminWorkspaceProdi : user.prodiId;
+  const isTimerController = user.role === 'admin' || user.role === 'it';
+  const activeProdiId: ProdiId = isTimerController ? adminWorkspaceProdi : user.prodiId;
   const activeProdiConfig = appState.prodiConfigs[activeProdiId];
   const activeTimer = appState.timers[activeProdiId];
 
@@ -1993,18 +2013,18 @@ export default function App() {
             />
             <div className="flex flex-col leading-tight min-w-0">
               <span className="font-display font-extrabold text-sm tracking-tight text-slate-900">
-                OSCE DIGITAL
+                ROAD
               </span>
-              <span className="text-[11px] font-semibold text-slate-700">
-                Jurusan Teknik Radiodiagnostik dan Radioterapi
+              <span className="text-[11px] font-semibold text-teal-800">
+                Radiology OSCE Assessment Dashboard
               </span>
-              <span className="text-[10px] font-medium text-teal-800">
-                Poltekkes Kemenkes Semarang
+              <span className="text-[10px] font-medium text-slate-600">
+                JTRR · Poltekkes Kemenkes Semarang
               </span>
             </div>
           </div>
 
-          {/* Zone 2: Clean Single-Line Nav Links (Admin Tabs) */}
+          {/* Zone 2: Clean Single-Line Nav Links (Admin Tabs only; Tim IT locked to Timer & Monitoring) */}
           {user.role === 'admin' ? (
             <nav className="hidden xl:flex items-center gap-4 text-sm font-medium">
               {[
@@ -2030,6 +2050,14 @@ export default function App() {
                 </button>
               ))}
             </nav>
+          ) : user.role === 'it' ? (
+            <div className="hidden md:flex items-center gap-2 text-sm text-slate-600 whitespace-nowrap">
+              <span className="font-semibold text-teal-800 border-b-2 border-teal-700 py-1">
+                Timer &amp; Monitoring
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-semibold text-slate-900">{activeProdiConfig.name}</span>
+            </div>
           ) : (
             <div className="hidden md:flex items-center gap-2 text-sm text-slate-600 whitespace-nowrap">
               <span className="font-semibold text-slate-900">{activeProdiConfig.name}</span>
@@ -2038,9 +2066,9 @@ export default function App() {
             </div>
           )}
 
-          {/* Zone 3: Quick Prodi Switcher (Admin) + Theme Toggle + User & Logout */}
+          {/* Zone 3: Quick Prodi Switcher (Admin & Tim IT) + Theme Toggle + User & Logout */}
           <div className="flex items-center gap-2.5 shrink-0">
-            {user.role === 'admin' && (
+            {isTimerController && (
               <div
                 className="flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg shrink-0"
                 title="Pengalih Workspace Program Studi"
@@ -2072,11 +2100,17 @@ export default function App() {
 
             <ThemeToggleButton theme={theme} onToggle={handleToggleTheme} />
 
-            <div className="hidden xl:block text-right text-xs whitespace-nowrap">
+            <div
+              className={`${
+                user.role === 'it' ? 'block' : 'hidden xl:block'
+              } text-right text-xs whitespace-nowrap`}
+            >
               <div className="font-semibold text-slate-900">{user.name}</div>
-              <div className="text-slate-500">
+              <div className={user.role === 'it' ? 'font-semibold text-teal-700' : 'text-slate-500'}>
                 {user.role === 'admin'
                   ? `KOC · ${activeProdiConfig.shortName}`
+                  : user.role === 'it'
+                  ? `Tim IT · ${activeProdiConfig.shortName}`
                   : activeProdiConfig.shortName}
               </div>
             </div>
@@ -2129,8 +2163,8 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
-        {/* Emergency Pause Notification Panel with Real-Time Quick Reply & Resume (KOC/Admin) */}
-        {user.role === 'admin' && (
+        {/* Emergency Pause Notification Panel with Real-Time Quick Reply & Resume (KOC/Admin & Tim IT) */}
+        {isTimerController && (
           <KocPauseAlertPanel
             pauseLogs={appState.pauseLogs || []}
             timers={appState.timers}
@@ -2166,8 +2200,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Active Workspace Bar & Reset CTA on Timer tab */}
-        {user.role === 'admin' && adminTab === 'timer' && (
+        {/* Active Workspace Bar & Voice Language Selector on Timer tab (Admin & Tim IT) */}
+        {(user.role === 'it' || (user.role === 'admin' && adminTab === 'timer')) && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
               <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white border border-slate-200 text-xs sm:text-sm font-semibold text-slate-800">
@@ -2215,12 +2249,11 @@ export default function App() {
           </div>
         )}
 
-        {/* Centralized Real-Time Countdown Timer (Always Visible on Timer tab for Admin, and Always Visible for Examiners) */}
-        {(user.role === 'examiner' || adminTab === 'timer') && (() => {
-          const bannerGroupId =
-            user.role === 'admin'
-              ? appState.activeGroupIds[activeProdiId] ?? ''
-              : exGroupId;
+        {/* Centralized Real-Time Countdown Timer (Always Visible on Timer tab for Admin, Tim IT, and Examiners) */}
+        {(user.role === 'examiner' || user.role === 'it' || adminTab === 'timer') && (() => {
+          const bannerGroupId = isTimerController
+            ? appState.activeGroupIds[activeProdiId] ?? ''
+            : exGroupId;
           const bannerGroup = bannerGroupId
             ? appState.groups.find((g) => g.id === bannerGroupId) || null
             : null;
@@ -2243,8 +2276,8 @@ export default function App() {
           );
         })()}
 
-        {/* Admin Tab Content */}
-        {user.role === 'admin' && adminTab === 'timer' && (
+        {/* Timer & Monitoring Content (Admin Timer tab & Tim IT locked view) */}
+        {(user.role === 'it' || (user.role === 'admin' && adminTab === 'timer')) && (
           <div className="space-y-6">
             {/* KOC Schedule Filter (Tanggal Ujian & Sesi 1–10) + Active Group Selector + Filtered Stats & Recap */}
             {(() => {
@@ -2748,54 +2781,58 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Quick Overview Cards (Filtered by Active Date & Session) */}
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                    <div className="bg-white border border-slate-200 rounded-xl p-4">
-                      <div className="text-xs font-semibold text-slate-500">
-                        Peserta Jadwal Aktif
+                  {/* Quick Overview Cards & Live Recap Matrix (KOC/Admin only — hidden for Tim IT) */}
+                  {user.role === 'admin' && (
+                    <>
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div className="bg-white border border-slate-200 rounded-xl p-4">
+                          <div className="text-xs font-semibold text-slate-500">
+                            Peserta Jadwal Aktif
+                          </div>
+                          <div className="text-2xl font-bold font-mono-tabular text-slate-900 mt-1">
+                            {filteredStudents.length}
+                          </div>
+                        </div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-4">
+                          <div className="text-xs font-semibold text-slate-500">
+                            Kelompok Jadwal Aktif
+                          </div>
+                          <div className="text-2xl font-bold font-mono-tabular text-slate-900 mt-1">
+                            {filteredProdiGroups.length}
+                          </div>
+                        </div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-4">
+                          <div className="text-xs font-semibold text-slate-500">Master Penguji</div>
+                          <div className="text-2xl font-bold font-mono-tabular text-slate-900 mt-1">
+                            {appState.examiners.length}
+                          </div>
+                        </div>
+                        <div className="bg-white border border-slate-200 rounded-xl p-4">
+                          <div className="text-xs font-semibold text-slate-500">
+                            Nilai Tervalidasi (Sesi)
+                          </div>
+                          <div className="text-2xl font-bold font-mono-tabular text-teal-700 mt-1">
+                            {filteredValidatedScoresCount}
+                          </div>
+                        </div>
                       </div>
-                      <div className="text-2xl font-bold font-mono-tabular text-slate-900 mt-1">
-                        {filteredStudents.length}
-                      </div>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-xl p-4">
-                      <div className="text-xs font-semibold text-slate-500">
-                        Kelompok Jadwal Aktif
-                      </div>
-                      <div className="text-2xl font-bold font-mono-tabular text-slate-900 mt-1">
-                        {filteredProdiGroups.length}
-                      </div>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-xl p-4">
-                      <div className="text-xs font-semibold text-slate-500">Master Penguji</div>
-                      <div className="text-2xl font-bold font-mono-tabular text-slate-900 mt-1">
-                        {appState.examiners.length}
-                      </div>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-xl p-4">
-                      <div className="text-xs font-semibold text-slate-500">
-                        Nilai Tervalidasi (Sesi)
-                      </div>
-                      <div className="text-2xl font-bold font-mono-tabular text-teal-700 mt-1">
-                        {filteredValidatedScoresCount}
-                      </div>
-                    </div>
-                  </div>
 
-                  <LiveRecapMatrix
-                    configs={appState.prodiConfigs}
-                    students={appState.students}
-                    groups={appState.groups}
-                    scores={appState.scores}
-                    notifications={appState.notifications}
-                    prodiId={activeProdiId}
-                    token={token}
-                    controlledExamDate={kocExamDate}
-                    controlledSession={kocSession}
-                    isScheduleControlled={true}
-                    onRefreshState={fetchState}
-                    onOpenEvaluationReport={() => handleSelectAdminTab('evaluation')}
-                  />
+                      <LiveRecapMatrix
+                        configs={appState.prodiConfigs}
+                        students={appState.students}
+                        groups={appState.groups}
+                        scores={appState.scores}
+                        notifications={appState.notifications}
+                        prodiId={activeProdiId}
+                        token={token}
+                        controlledExamDate={kocExamDate}
+                        controlledSession={kocSession}
+                        isScheduleControlled={true}
+                        onRefreshState={fetchState}
+                        onOpenEvaluationReport={() => handleSelectAdminTab('evaluation')}
+                      />
+                    </>
+                  )}
                 </>
               );
             })()}

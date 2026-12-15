@@ -224,6 +224,13 @@ const DEFAULT_SHARED_EXAMINER: SharedExaminerCredential = {
   pinHash: '15996370b6e79fb1a8be909a9cf97ef3111052a5bc46d3944665bd996b9a05c01d593aa1a76331aebe723c3819f0901d946b6e389566db4fdb05e33df3aa063c',
 };
 
+const DEFAULT_IT_CREDENTIAL: AdminCredential = {
+  username: 'it',
+  pinSalt: '7c4e18b2d9a0456f13e28c7b9d4a6f01',
+  pinHash: '9e04e138c74bb0b88a484a253600c60a4f9f0c5deffda9ac057ad59e9e991c304980210ef390a2a5aebc6a1da413651703c33db16196fbe3760b6c70212e477d',
+  claimedAt: '2026-12-14T00:00:00.000Z',
+};
+
 function createInitialStore(): PersistedStore {
   const defaultExamDate = getTodayIsoDate();
   return {
@@ -613,6 +620,53 @@ function buildStateForUser(user: AuthUser): AppStatePayload {
     };
   }
 
+  if (user.role === 'it') {
+    // Tim IT receives operational Timer & Monitoring + Live Hari-H data for both Prodi,
+    // while keeping exam question contents, actual student grades, evaluations, and notifications redacted.
+    const sanitizedScoreMarkers: ScoreRecord[] = store.scores.map((sc) => ({
+      id: sc.id,
+      prodiId: sc.prodiId,
+      studentId: sc.studentId,
+      stationId: sc.stationId,
+      groupId: sc.groupId,
+      examinerId: sc.examinerId,
+      examinerName: '',
+      aspectScores: {},
+      totalPoints: 0,
+      divisor: sc.divisor,
+      finalScore: 0,
+      passedStation: false,
+      globalRating: null,
+      globalScore: null,
+      quickTags: [],
+      notes: '',
+      questionFeedback: '',
+      validated: Boolean(sc.validated),
+      validatedAt: sc.validatedAt,
+      updatedAt: sc.updatedAt,
+      examDate: sc.examDate,
+      sessionNumber: sc.sessionNumber,
+      stationOrder: sc.stationOrder,
+    }));
+
+    return {
+      prodiConfigs: store.prodiConfigs,
+      students: store.students,
+      groups: store.groups,
+      examiners: toPublicExaminers(store.examiners),
+      plotting: store.plotting,
+      examinerSchedules: store.examinerSchedules || [],
+      scores: sanitizedScoreMarkers,
+      questionEvaluations: [],
+      notifications: [],
+      pauseLogs: store.pauseLogs || [],
+      timers: store.timers,
+      questionBank: [],
+      activeQuestionIds: store.activeQuestionIds,
+      activeGroupIds: store.activeGroupIds,
+    };
+  }
+
   // Examiner receives strictly data scoped to their logged-in Prodi AND strictly locked
   // to their KOC-plotted / live-substituted station(s) for the active KOC schedule.
   const prodiId = normalizeProdiId(user.prodiId);
@@ -794,6 +848,14 @@ function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
   next();
 }
 
+function requireAdminOrIt(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!req.user || (req.user.role !== 'admin' && req.user.role !== 'it')) {
+    res.status(403).json({ error: 'Akses ditolak. Khusus Admin / KOC atau Tim IT.' });
+    return;
+  }
+  next();
+}
+
 function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
   if (!req.user || req.user.role !== 'admin' || !req.user.isSuperAdmin) {
     res.status(403).json({ error: 'Akses ditolak. Wajib login sebagai Super Admin.' });
@@ -812,11 +874,16 @@ function normalizeKocProdiScope(val: unknown): KocProdiScope {
   return 'all';
 }
 
+function normalizeAccountRole(val: unknown): 'admin' | 'it' {
+  return String(val || '').trim().toLowerCase() === 'it' ? 'it' : 'admin';
+}
+
 function toPublicKocAccount(acc: StoredKocAccount): KocAccount {
   return {
     id: acc.id,
     username: acc.username,
     fullName: acc.fullName,
+    role: normalizeAccountRole(acc.role),
     prodiScope: normalizeKocProdiScope(acc.prodiScope),
     active: Boolean(acc.active),
     pinMask: acc.pinMask || '••••',
@@ -877,6 +944,7 @@ async function fetchKocAccountsFromPocketBase(): Promise<StoredKocAccount[] | nu
         id,
         username,
         fullName: String(item.fullName || item.displayName || username).trim(),
+        role: normalizeAccountRole(item.role),
         prodiScope: normalizeKocProdiScope(item.prodiScope),
         active: item.active !== false,
         pinMask: String(item.pinMask || '••••'),
@@ -943,6 +1011,7 @@ async function upsertKocAccountOnPocketBaseServer(
       docKey: account.id,
       username: account.username,
       fullName: account.fullName,
+      role: normalizeAccountRole(account.role),
       prodiScope: account.prodiScope,
       active: account.active,
       pinHash: account.pinHash,
@@ -1156,6 +1225,7 @@ function broadcastPauseLog(pauseLog: PauseIncidentLog) {
     if (client.readyState !== WebSocket.OPEN || !meta.user) continue;
     if (
       meta.user.role === 'admin' ||
+      meta.user.role === 'it' ||
       normalizeProdiId(meta.user.prodiId) === normalizeProdiId(pauseLog.prodiId)
     ) {
       client.send(payload);
@@ -1566,7 +1636,7 @@ app.post('/api/auth/login', async (req, res) => {
     res.status(400).json({ error: 'Program Studi tidak valid.' });
     return;
   }
-  if (role !== 'admin' && role !== 'examiner') {
+  if (role !== 'admin' && role !== 'examiner' && role !== 'it') {
     res.status(400).json({ error: 'Peran pengguna tidak valid.' });
     return;
   }
@@ -1578,9 +1648,117 @@ app.post('/api/auth/login', async (req, res) => {
     return;
   }
 
+  if (role === 'it') {
+    // 1. Check PocketBase / stored IT accounts in `koc_accounts` (role === 'it')
+    const syncedAccounts = await syncKocAccountsWithPocketBase();
+    const registeredItAccounts = syncedAccounts.filter(
+      (acc) => normalizeAccountRole(acc.role) === 'it'
+    );
+
+    if (registeredItAccounts.length > 0) {
+      const matched = registeredItAccounts.find(
+        (acc) => acc.username.toLowerCase() === cleanUser.toLowerCase()
+      );
+      if (matched) {
+        if (!verifyPin(cleanPin, matched.pinSalt, matched.pinHash)) {
+          res.status(401).json({ error: 'Username atau PIN Tim IT tidak sesuai.' });
+          return;
+        }
+        if (!matched.active) {
+          res.status(403).json({
+            error: 'Akun Tim IT ini sedang dinonaktifkan oleh Super Admin.',
+          });
+          return;
+        }
+        const scope = normalizeKocProdiScope(matched.prodiScope);
+        if (scope !== 'all' && scope !== prodiId) {
+          const allowedLabel = scope === 'radiologi' ? 'Prodi Radiologi' : 'Prodi TRP';
+          res.status(403).json({
+            error: `Akun Tim IT ini hanya terdaftar untuk ${allowedLabel}.`,
+          });
+          return;
+        }
+        const user: AuthUser = {
+          id: matched.id,
+          name: matched.fullName
+            ? `${matched.fullName} (${matched.username})`
+            : `Tim IT (${matched.username})`,
+          username: matched.username,
+          role: 'it',
+          prodiId,
+          isSuperAdmin: false,
+        };
+        const token = signToken(user);
+        setSessionCookie(req, res, token);
+        res.json({ token, user });
+        return;
+      }
+    }
+
+    // 2. Check environment variables IT_USERNAME and IT_PIN
+    const envItPin = (process.env.IT_PIN || '').trim();
+    const envItUser = (process.env.IT_USERNAME || 'it').trim();
+    if (envItPin) {
+      const userMatches = timingSafeStringEqual(
+        cleanUser.toLowerCase(),
+        envItUser.toLowerCase()
+      );
+      const pinMatches = timingSafeStringEqual(cleanPin, envItPin);
+      if (!userMatches || !pinMatches) {
+        res.status(401).json({ error: 'Username atau PIN Tim IT tidak sesuai.' });
+        return;
+      }
+      const user: AuthUser = {
+        id: 'tim-it-env',
+        name: `Tim IT (${envItUser})`,
+        username: envItUser,
+        role: 'it',
+        prodiId,
+        isSuperAdmin: false,
+      };
+      const token = signToken(user);
+      setSessionCookie(req, res, token);
+      res.json({ token, user });
+      return;
+    }
+
+    // 3. Default IT fallback (username: it / PIN configured via hashed default when neither IT_PIN nor PocketBase IT account exists)
+    if (registeredItAccounts.length === 0) {
+      const expectedDefaultUser = (process.env.IT_USERNAME || DEFAULT_IT_CREDENTIAL.username).trim();
+      const userMatches = timingSafeStringEqual(
+        cleanUser.toLowerCase(),
+        expectedDefaultUser.toLowerCase()
+      );
+      const pinMatches = verifyPin(
+        cleanPin,
+        DEFAULT_IT_CREDENTIAL.pinSalt,
+        DEFAULT_IT_CREDENTIAL.pinHash
+      );
+      if (userMatches && pinMatches) {
+        const user: AuthUser = {
+          id: 'tim-it-default',
+          name: `Tim IT (${expectedDefaultUser})`,
+          username: expectedDefaultUser,
+          role: 'it',
+          prodiId,
+          isSuperAdmin: false,
+        };
+        const token = signToken(user);
+        setSessionCookie(req, res, token);
+        res.json({ token, user });
+        return;
+      }
+    }
+
+    res.status(401).json({ error: 'Username atau PIN Tim IT tidak sesuai.' });
+    return;
+  }
+
   if (role === 'admin') {
     // Sync registered KOC accounts from PocketBase `koc_accounts` when reachable
-    const registeredKocAccounts = await syncKocAccountsWithPocketBase();
+    const registeredKocAccounts = (await syncKocAccountsWithPocketBase()).filter(
+      (acc) => normalizeAccountRole(acc.role) === 'admin'
+    );
 
     if (registeredKocAccounts.length > 0) {
       const matched = registeredKocAccounts.find(
@@ -1807,9 +1985,10 @@ app.get('/api/admin/koc-accounts', requireAuth, requireSuperAdmin, async (_req, 
 });
 
 app.post('/api/admin/koc-accounts', requireAuth, requireSuperAdmin, async (req: AuthedRequest, res) => {
-  const { username, fullName, prodiScope, pin, active, notes } = (req.body || {}) as {
+  const { username, fullName, role, prodiScope, pin, active, notes } = (req.body || {}) as {
     username?: string;
     fullName?: string;
+    role?: 'admin' | 'it';
     prodiScope?: KocProdiScope;
     pin?: string;
     active?: boolean;
@@ -1847,11 +2026,13 @@ app.post('/api/admin/koc-accounts', requireAuth, requireSuperAdmin, async (req: 
 
   const { hash, salt } = hashPin(cleanPin);
   const nowIso = new Date().toISOString();
-  const safeId = `koc_${cleanUser.toLowerCase().replace(/[^a-z0-9_-]+/g, '_')}_${crypto.randomUUID().slice(0, 6)}`;
+  const safeRole = normalizeAccountRole(role);
+  const safeId = `${safeRole === 'it' ? 'it' : 'koc'}_${cleanUser.toLowerCase().replace(/[^a-z0-9_-]+/g, '_')}_${crypto.randomUUID().slice(0, 6)}`;
   const newAcc: StoredKocAccount = {
     id: safeId,
     username: cleanUser,
     fullName: cleanFullName,
+    role: safeRole,
     prodiScope: normalizeKocProdiScope(prodiScope),
     active: active !== false,
     pinMask: buildPinMask(cleanPin.length),
@@ -1879,8 +2060,9 @@ app.put('/api/admin/koc-accounts/:id', requireAuth, requireSuperAdmin, async (re
     return;
   }
 
-  const { fullName, prodiScope, active, pin, notes } = (req.body || {}) as {
+  const { fullName, role, prodiScope, active, pin, notes } = (req.body || {}) as {
     fullName?: string;
+    role?: 'admin' | 'it';
     prodiScope?: KocProdiScope;
     active?: boolean;
     pin?: string;
@@ -1900,6 +2082,10 @@ app.put('/api/admin/koc-accounts/:id', requireAuth, requireSuperAdmin, async (re
       return;
     }
     updated.fullName = cleanFullName;
+  }
+
+  if (role !== undefined) {
+    updated.role = normalizeAccountRole(role);
   }
 
   if (prodiScope !== undefined) {
@@ -2136,7 +2322,7 @@ app.put('/api/admin/prodi-config/:prodiId', requireAuth, requireAdmin, (req, res
   res.json(store.prodiConfigs[prodiId]);
 });
 
-app.put('/api/admin/active-schedule/:prodiId', requireAuth, requireAdmin, (req, res) => {
+app.put('/api/admin/active-schedule/:prodiId', requireAuth, requireAdminOrIt, (req, res) => {
   const prodiId = req.params.prodiId as ProdiId;
   if (prodiId !== 'radiologi' && prodiId !== 'trp') {
     res.status(400).json({ error: 'Program Studi tidak valid.' });
@@ -2426,7 +2612,7 @@ app.post(
 app.get('/api/admin/template/students', requireAuth, requireAdmin, async (req, res) => {
   const mode = String(req.query.mode || 'raw');
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Sistem Penilaian OSCE Digital Terpusat';
+  workbook.creator = 'ROAD — Radiology OSCE Assessment Dashboard';
 
   if (mode === 'grouped') {
     // Sheet 1: Full Tabular Multi-Tanggal & Multi-Sesi (Recommended)
@@ -2633,7 +2819,7 @@ app.get('/api/admin/template/students', requireAuth, requireAdmin, async (req, r
 // ========================
 app.get('/api/admin/template/examiners', requireAuth, requireAdmin, async (_req, res) => {
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Sistem Penilaian OSCE Digital Terpusat';
+  workbook.creator = 'ROAD — Radiology OSCE Assessment Dashboard';
 
   const sheet = workbook.addWorksheet('Template Dosen Penguji');
 
@@ -3546,7 +3732,7 @@ app.put('/api/admin/groups/:id/schedule', requireAuth, requireAdmin, (req, res) 
 app.put(
   '/api/admin/stations/:prodiId/:stationId/live-examiner',
   requireAuth,
-  requireAdmin,
+  requireAdminOrIt,
   (req, res) => {
     const prodiId = req.params.prodiId as ProdiId;
     const stationId = String(req.params.stationId || '');
@@ -3617,7 +3803,7 @@ app.put(
   }
 );
 
-app.post('/api/admin/students/reorder', requireAuth, requireAdmin, (req, res) => {
+app.post('/api/admin/students/reorder', requireAuth, requireAdminOrIt, (req, res) => {
   const { groupId, studentIdA, studentIdB, orderedStudentIds } = (req.body || {}) as {
     groupId?: string;
     studentIdA?: string;
@@ -3704,7 +3890,7 @@ app.post('/api/admin/students/reorder', requireAuth, requireAdmin, (req, res) =>
   });
 });
 
-app.put('/api/admin/students/:id/replace', requireAuth, requireAdmin, (req, res) => {
+app.put('/api/admin/students/:id/replace', requireAuth, requireAdminOrIt, (req, res) => {
   const id = req.params.id;
   const student = store.students.find((s) => s.id === id);
   if (!student) {
@@ -3758,7 +3944,7 @@ app.put('/api/admin/students/:id/replace', requireAuth, requireAdmin, (req, res)
   res.json({ student });
 });
 
-app.put('/api/admin/students/:id/attendance', requireAuth, requireAdmin, (req, res) => {
+app.put('/api/admin/students/:id/attendance', requireAuth, requireAdminOrIt, (req, res) => {
   const id = req.params.id;
   const student = store.students.find((s) => s.id === id);
   if (!student) {
@@ -3790,7 +3976,7 @@ app.put('/api/admin/students/:id/attendance', requireAuth, requireAdmin, (req, r
 // ========================
 // ADMIN: ACTIVE GROUP & QUESTION BANK
 // ========================
-app.put('/api/admin/active-group/:prodiId', requireAuth, requireAdmin, (req, res) => {
+app.put('/api/admin/active-group/:prodiId', requireAuth, requireAdminOrIt, (req, res) => {
   const prodiId = req.params.prodiId as ProdiId;
   if (prodiId !== 'radiologi' && prodiId !== 'trp') {
     res.status(400).json({ error: 'Program Studi tidak valid.' });
@@ -3809,6 +3995,7 @@ app.put('/api/admin/active-group/:prodiId', requireAuth, requireAdmin, (req, res
   }
   saveStore();
   broadcastStateToAuthed();
+  broadcastTimer(prodiId);
   res.json({ activeGroupIds: store.activeGroupIds });
 });
 
@@ -4764,7 +4951,7 @@ app.put('/api/admin/plotting/examiner-schedule', requireAuth, requireAdmin, (req
 // ========================
 // TIMER CONTROL ROUTES
 // ========================
-app.post('/api/admin/timer/:prodiId/config', requireAuth, requireAdmin, (req, res) => {
+app.post('/api/admin/timer/:prodiId/config', requireAuth, requireAdminOrIt, (req, res) => {
   const prodiId = req.params.prodiId as ProdiId;
   if (prodiId !== 'radiologi' && prodiId !== 'trp') {
     res.status(400).json({ error: 'Prodi tidak valid.' });
@@ -4845,12 +5032,15 @@ function resolveActivePauseLogsForProdi(
   return resolved;
 }
 
-app.post('/api/admin/timer/:prodiId/action', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+app.post('/api/admin/timer/:prodiId/action', requireAuth, requireAdminOrIt, (req: AuthedRequest, res) => {
   const prodiId = req.params.prodiId as ProdiId;
   if (prodiId !== 'radiologi' && prodiId !== 'trp') {
     res.status(400).json({ error: 'Prodi tidak valid.' });
     return;
   }
+
+  const actorRole = req.user?.role === 'it' ? 'it' : 'admin';
+  const actorLabel = req.user?.name || (actorRole === 'it' ? 'Tim IT' : 'Admin / KOC');
 
   const { action, rotation } = req.body as {
     action?:
@@ -4895,10 +5085,10 @@ app.post('/api/admin/timer/:prodiId/action', requireAuth, requireAdmin, (req: Au
       timer.previousPhase = timer.phase;
       timer.phase = 'PAUSED';
       timer.pausedBy = {
-        examinerId: 'admin-koc',
-        examinerName: req.user?.name || 'Admin / KOC',
+        examinerId: actorRole === 'it' ? 'tim-it' : 'admin-koc',
+        examinerName: actorLabel,
         stationId: '-',
-        stationName: 'Kontrol Pusat',
+        stationName: actorRole === 'it' ? 'Kontrol Tim IT' : 'Kontrol Pusat',
         groupName: '-',
         pausedAt: nowIso,
       };
@@ -4931,7 +5121,7 @@ app.post('/api/admin/timer/:prodiId/action', requireAuth, requireAdmin, (req: Au
     }
     resolvedPauseLogs = resolveActivePauseLogsForProdi(
       prodiId,
-      req.user?.name || 'Admin / KOC',
+      actorLabel,
       nowIso
     );
   } else if (action === 'reset') {
@@ -4948,7 +5138,7 @@ app.post('/api/admin/timer/:prodiId/action', requireAuth, requireAdmin, (req: Au
     timer.lastBellEvent = null;
     resolvedPauseLogs = resolveActivePauseLogsForProdi(
       prodiId,
-      req.user?.name || 'Admin / KOC',
+      actorLabel,
       nowIso
     );
   } else if (action === 'next_rotation') {
@@ -5134,13 +5324,13 @@ app.post('/api/timer/:prodiId/emergency-pause', requireAuth, (req: AuthedRequest
   res.json({ ...timer, activePauseLog: pauseLog });
 });
 
-app.post('/api/admin/pause-logs/:logId/reply', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+app.post('/api/admin/pause-logs/:logId/reply', requireAuth, requireAdminOrIt, (req: AuthedRequest, res) => {
   const { logId } = req.params;
   const message = String((req.body as { message?: string })?.message || '')
     .trim()
     .slice(0, 1000);
   if (!message) {
-    res.status(400).json({ error: 'Isi balasan/instruksi KOC tidak boleh kosong.' });
+    res.status(400).json({ error: 'Isi balasan/instruksi tidak boleh kosong.' });
     return;
   }
 
@@ -5154,7 +5344,7 @@ app.post('/api/admin/pause-logs/:logId/reply', requireAuth, requireAdmin, (req: 
   }
 
   const nowIso = new Date().toISOString();
-  const senderName = req.user?.name || 'Admin / KOC';
+  const senderName = req.user?.name || (req.user?.role === 'it' ? 'Tim IT' : 'Admin / KOC');
   const replyItem: PauseLogReply = {
     id: `reply-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
     senderName,
@@ -5174,7 +5364,7 @@ app.post('/api/admin/pause-logs/:logId/reply', requireAuth, requireAdmin, (req: 
   res.json({ pauseLog: target });
 });
 
-app.post('/api/admin/pause-logs/:logId/resolve', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+app.post('/api/admin/pause-logs/:logId/resolve', requireAuth, requireAdminOrIt, (req: AuthedRequest, res) => {
   const { logId } = req.params;
   const target = (store.pauseLogs || []).find((item) => item.id === logId);
   if (!target) {
@@ -5184,7 +5374,7 @@ app.post('/api/admin/pause-logs/:logId/resolve', requireAuth, requireAdmin, (req
   const nowIso = new Date().toISOString();
   target.status = 'RESOLVED';
   target.resolvedAt = nowIso;
-  target.resolvedBy = req.user?.name || 'Admin / KOC';
+  target.resolvedBy = req.user?.name || (req.user?.role === 'it' ? 'Tim IT' : 'Admin / KOC');
   target.updatedAt = nowIso;
 
   saveStore();
@@ -5197,6 +5387,10 @@ app.post('/api/admin/pause-logs/:logId/resolve', requireAuth, requireAdmin, (req
 // ========================
 app.post('/api/scores', requireAuth, (req: AuthedRequest, res) => {
   const user = req.user!;
+  if (user.role === 'it') {
+    res.status(403).json({ error: 'Akses ditolak. Akun Tim IT hanya untuk Timer & Monitoring.' });
+    return;
+  }
   const {
     prodiId,
     studentId,
@@ -5574,6 +5768,10 @@ app.post('/api/scores', requireAuth, (req: AuthedRequest, res) => {
 // ========================
 app.post('/api/question-evaluations', requireAuth, (req: AuthedRequest, res) => {
   const user = req.user!;
+  if (user.role === 'it') {
+    res.status(403).json({ error: 'Akses ditolak. Akun Tim IT hanya untuk Timer & Monitoring.' });
+    return;
+  }
   const body = req.body as {
     prodiId?: ProdiId;
     stationId?: string;
@@ -6064,6 +6262,8 @@ app.post('/api/admin/cloud-restore', requireAuth, requireAdmin, (req, res) => {
   cloudSyncMeta.hydratedFromCloud = true;
   cloudSyncMeta.lastCloudSyncAt = new Date().toISOString();
   broadcastStateToAuthed();
+  broadcastTimer('radiologi');
+  broadcastTimer('trp');
   res.json({ ok: true, defaultPinAssignedCount });
 });
 
@@ -6089,7 +6289,7 @@ app.get('/api/admin/export/announcement/:prodiId', requireAuth, requireAdmin, as
   examinerMap.set('exm-shared-dosen', store.sharedExaminerCredential.name);
 
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Sistem Penilaian OSCE Digital Terpusat';
+  workbook.creator = 'ROAD — Radiology OSCE Assessment Dashboard';
   workbook.created = new Date();
 
   // Sheet 1: Pembagian Kelompok Peserta
@@ -6400,7 +6600,7 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
   }
 
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Sistem Penilaian OSCE Digital Terpusat';
+  workbook.creator = 'ROAD — Radiology OSCE Assessment Dashboard';
   const sheet = workbook.addWorksheet('Laporan Nilai Mahasiswa');
 
   const totalCols = headers.length;
@@ -6507,7 +6707,7 @@ async function startServer() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`OSCE Digital Server listening on http://localhost:${PORT}`);
+    console.log(`ROAD (Radiology OSCE Assessment Dashboard) Server listening on http://localhost:${PORT}`);
   });
 }
 

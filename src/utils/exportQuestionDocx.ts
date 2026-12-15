@@ -380,7 +380,7 @@ export async function exportQuestionToDocx({
         },
         children: [
           ...buildDocumentHeader(
-            'DOKUMEN SOAL BILIK OSCE DIGITAL TERPUSAT',
+            'DOKUMEN SOAL BILIK — ROAD (RADIOLOGY OSCE ASSESSMENT DASHBOARD)',
             `PROGRAM STUDI: ${prodiConfig.name.toUpperCase()}`
           ),
           ...buildQuestionDocxBlocks({
@@ -421,7 +421,7 @@ export async function exportQuestionBankToDocx({
 
   const children: DocxChild[] = [
     ...buildDocumentHeader(
-      'DOKUMEN BANK SOAL OSCE DIGITAL TERPUSAT',
+      'DOKUMEN BANK SOAL — ROAD (RADIOLOGY OSCE ASSESSMENT DASHBOARD)',
       `PROGRAM STUDI: ${prodiConfig.name.toUpperCase()}`,
       `${filterLabel ? `${filterLabel} • ` : ''}Total ${sorted.length} Paket Soal • Format Standar Import/Export`
     ),
@@ -525,7 +525,7 @@ export async function exportQuestionTemplateDocx(prodiConfig: ProdiConfig): Prom
 
   const children: DocxChild[] = [
     ...buildDocumentHeader(
-      'TEMPLATE BANK SOAL OSCE DIGITAL TERPUSAT',
+      'TEMPLATE BANK SOAL — ROAD (RADIOLOGY OSCE ASSESSMENT DASHBOARD)',
       `PROGRAM STUDI: ${prodiConfig.name.toUpperCase()}`,
       'Panduan & Contoh Format Standar Dokumen Soal (.docx)'
     ),

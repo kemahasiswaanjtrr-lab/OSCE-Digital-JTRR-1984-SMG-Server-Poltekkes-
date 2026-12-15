@@ -152,7 +152,7 @@ function drawOfficialKopHeader(params: {
   doc.setFontSize(7.5);
   doc.setTextColor(71, 85, 105);
   doc.text(
-    `${meta.prodiLabel}  |  Jl. Tirto Agung, Pedalangan, Banyumanik, Semarang  |  Sistem OSCE Digital Terpusat`,
+    `${meta.prodiLabel}  |  Jl. Tirto Agung, Pedalangan, Banyumanik, Semarang  |  ROAD (Radiology OSCE Assessment Dashboard)`,
     centerX,
     26.8,
     { align: 'center' }
@@ -1320,7 +1320,7 @@ export function exportRecapPdfByGroup({
     doc.setTextColor(100, 116, 139);
     doc.text(
       truncateText(
-        `OSCE Digital Terpusat | Poltekkes Kemenkes Semarang | ${config.shortName} | ${dateLabel}`,
+        `ROAD — Radiology OSCE Assessment Dashboard | Poltekkes Kemenkes Semarang | ${config.shortName} | ${dateLabel}`,
         140
       ),
       marginX,

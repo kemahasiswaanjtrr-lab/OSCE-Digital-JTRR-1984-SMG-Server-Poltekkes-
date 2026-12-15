@@ -140,6 +140,7 @@ export const PocketBaseAdminPortal: React.FC<PocketBaseAdminPortalProps> = ({
   const [kocLoading, setKocLoading] = useState(false);
   const [kocUsername, setKocUsername] = useState('');
   const [kocFullName, setKocFullName] = useState('');
+  const [kocRole, setKocRole] = useState<'admin' | 'it'>('admin');
   const [kocScope, setKocScope] = useState<KocProdiScope>('all');
   const [kocPin, setKocPin] = useState('');
   const [showKocPin, setShowKocPin] = useState(false);
@@ -348,6 +349,7 @@ export const PocketBaseAdminPortal: React.FC<PocketBaseAdminPortalProps> = ({
         body: JSON.stringify({
           username: kocUsername.trim(),
           fullName: kocFullName.trim(),
+          role: kocRole,
           prodiScope: kocScope,
           pin: kocPin.trim(),
           active: true,
@@ -369,6 +371,7 @@ export const PocketBaseAdminPortal: React.FC<PocketBaseAdminPortalProps> = ({
       }
       setKocUsername('');
       setKocFullName('');
+      setKocRole('admin');
       setKocScope('all');
       setKocPin('');
       setKocNotes('');
@@ -894,17 +897,30 @@ export const PocketBaseAdminPortal: React.FC<PocketBaseAdminPortalProps> = ({
                 <div className="text-xs font-bold text-slate-700 uppercase tracking-wide">
                   Tambah Akun KOC Baru
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Username KOC
+                      Peran Akun
+                    </label>
+                    <select
+                      value={kocRole}
+                      onChange={(e) => setKocRole(e.target.value === 'it' ? 'it' : 'admin')}
+                      className="w-full min-h-9 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                    >
+                      <option value="admin">KOC (Penuh)</option>
+                      <option value="it">Tim IT (Timer &amp; Monitoring)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Username
                     </label>
                     <input
                       type="text"
                       required
                       value={kocUsername}
                       onChange={(e) => setKocUsername(e.target.value)}
-                      placeholder="mis. koc_rad1"
+                      placeholder={kocRole === 'it' ? 'mis. it_osce' : 'mis. koc_rad1'}
                       className="w-full min-h-9 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular"
                     />
                   </div>
@@ -917,7 +933,9 @@ export const PocketBaseAdminPortal: React.FC<PocketBaseAdminPortalProps> = ({
                       required
                       value={kocFullName}
                       onChange={(e) => setKocFullName(e.target.value)}
-                      placeholder="mis. Koordinator OSCE Radiologi"
+                      placeholder={
+                        kocRole === 'it' ? 'mis. Tim IT Ruang Kontrol' : 'mis. Koordinator OSCE Radiologi'
+                      }
                       className="w-full min-h-9 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
                     />
                   </div>
@@ -946,7 +964,7 @@ export const PocketBaseAdminPortal: React.FC<PocketBaseAdminPortalProps> = ({
                         minLength={4}
                         value={kocPin}
                         onChange={(e) => setKocPin(e.target.value)}
-                        placeholder="PIN KOC baru"
+                        placeholder={kocRole === 'it' ? 'PIN Tim IT' : 'PIN KOC baru'}
                         className="w-full min-h-9 pl-3 pr-8 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular"
                       />
                       <button
@@ -1016,7 +1034,18 @@ export const PocketBaseAdminPortal: React.FC<PocketBaseAdminPortalProps> = ({
                         return (
                           <tr key={item.id} className="hover:bg-slate-50/70">
                             <td className="px-3.5 py-2.5 font-mono-tabular font-bold text-slate-900 whitespace-nowrap">
-                              {item.username}
+                              <div className="inline-flex items-center gap-1.5">
+                                <span>{item.username}</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                    item.role === 'it'
+                                      ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                                      : 'bg-slate-100 text-slate-700 border border-slate-200'
+                                  }`}
+                                >
+                                  {item.role === 'it' ? 'Tim IT' : 'KOC'}
+                                </span>
+                              </div>
                             </td>
                             <td className="px-3.5 py-2.5">
                               <div className="font-medium text-slate-900">{item.fullName}</div>

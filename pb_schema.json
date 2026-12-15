@@ -14,6 +14,7 @@
       { "autogeneratePattern": "", "hidden": false, "id": "text_koc_dock", "max": 160, "min": 0, "name": "docKey", "pattern": "", "presentable": false, "primaryKey": false, "required": true, "system": false, "type": "text" },
       { "autogeneratePattern": "", "hidden": false, "id": "text_koc_user", "max": 80, "min": 0, "name": "username", "pattern": "", "presentable": true, "primaryKey": false, "required": true, "system": false, "type": "text" },
       { "autogeneratePattern": "", "hidden": false, "id": "text_koc_disp", "max": 160, "min": 0, "name": "fullName", "pattern": "", "presentable": false, "primaryKey": false, "required": false, "system": false, "type": "text" },
+      { "autogeneratePattern": "", "hidden": false, "id": "text_koc_role", "max": 20, "min": 0, "name": "role", "pattern": "", "presentable": false, "primaryKey": false, "required": false, "system": false, "type": "text" },
       { "autogeneratePattern": "", "hidden": false, "id": "text_koc_scop", "max": 20, "min": 0, "name": "prodiScope", "pattern": "", "presentable": false, "primaryKey": false, "required": false, "system": false, "type": "text" },
       { "hidden": false, "id": "bool_koc_actv", "name": "active", "presentable": false, "required": false, "system": false, "type": "bool" },
       { "autogeneratePattern": "", "hidden": false, "id": "text_koc_phsh", "max": 256, "min": 0, "name": "pinHash", "pattern": "", "presentable": false, "primaryKey": false, "required": false, "system": false, "type": "text" },

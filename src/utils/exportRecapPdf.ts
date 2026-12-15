@@ -3,14 +3,18 @@ import autoTable from 'jspdf-autotable';
 import {
   ASSESSMENT_ASPECTS,
   Group,
+  NblMethod,
   ProdiConfig,
   ScoreRecord,
+  StationNblInfo,
   StudentRecapSummary,
 } from '../types/osce';
 import {
   RotationSlot,
   buildRotationSequence,
   compareGroupsChronologically,
+  computeAllStationsNbl,
+  computeTotalNbl,
   formatIndonesianDate,
   formatMultiExamDatesFilenamePart,
   formatMultiExamDatesLabel,
@@ -19,10 +23,13 @@ import {
   getAttendanceShortLabel,
   getItemExamDate,
   getItemSessionNumber,
+  getNblMethodShortLabel,
+  getStandardChecklistScore,
   isStudentAbsent,
   isValidIsoDate,
   normalizeActiveAspects,
   normalizeExamDatesList,
+  normalizeNblMethod,
   normalizeSessionsList,
 } from './osceHelpers';
 
@@ -36,6 +43,8 @@ export interface ExportRecapPdfOptions {
   examDatesFilter?: string[];
   sessionFilter?: number;
   sessionsFilter?: number[];
+  stationNblMap?: Record<string, StationNblInfo>;
+  nblMethod?: NblMethod;
 }
 
 interface SessionBucket {
@@ -283,10 +292,14 @@ function drawSectionHeading(doc: jsPDF, marginX: number, y: number, title: strin
 
 function buildStationCellText(
   sc: ScoreRecord | undefined,
-  activeAspects: number[]
+  activeAspects: number[],
+  scoreValueOverride?: number,
+  passedOverride?: boolean
 ): string {
   if (!sc) return 'Belum\nDinilai';
-  const statusText = sc.passedStation ? 'Kompeten' : 'Tidak Kompeten';
+  const scoreVal = typeof scoreValueOverride === 'number' ? scoreValueOverride : sc.finalScore;
+  const passed = typeof passedOverride === 'boolean' ? passedOverride : sc.passedStation;
+  const statusText = passed ? 'Lulus' : 'Tidak Lulus';
   const aspectSummary = activeAspects
     .map((aspectId) => `A${aspectId}:${sc.aspectScores?.[aspectId] ?? 0}`)
     .join(' ');
@@ -303,7 +316,7 @@ function buildStationCellText(
   const combinedNote = rawNotes || quickTagText;
 
   const lines = [
-    sc.finalScore.toFixed(2),
+    scoreVal.toFixed(2),
     statusText,
     aspectWithGlobal,
     examinerLine,
@@ -476,7 +489,13 @@ export function exportRecapPdfByGroup({
   examDatesFilter,
   sessionFilter,
   sessionsFilter,
+  stationNblMap,
+  nblMethod,
 }: ExportRecapPdfOptions): string {
+  const effectiveNblMethod = normalizeNblMethod(nblMethod ?? config.nblMethod);
+  const effectiveStationNblMap =
+    stationNblMap ?? computeAllStationsNbl(config, [], effectiveNblMethod);
+  const totalNbl = computeTotalNbl(config, effectiveStationNblMap);
   const doc = new jsPDF({
     orientation: 'landscape',
     unit: 'mm',
@@ -570,7 +589,7 @@ export function exportRecapPdfByGroup({
     sessionLabel,
     packageLabel,
     groupLabel,
-    ruleLabel: `PG >= ${config.passingGrade}; Lulus min. ${config.minPassStations} dari ${config.stations.length} stase aktif & rata-rata >= ${config.passingGrade}`,
+    ruleLabel: `Metode NBL: ${getNblMethodShortLabel(effectiveNblMethod)} | LULUS jika Total AM ≥ NBL Total (${totalNbl.toFixed(2)})`,
     printedAtDate,
     printedAtDateTime,
   };
@@ -592,8 +611,8 @@ export function exportRecapPdfByGroup({
     const present = bucket.recaps.filter((r) => !isStudentAbsent(r.student) && r.validatedCount > 0).length;
     const absent = registered - present;
     const remedial = bucket.recaps.filter((r) => !isStudentAbsent(r.student) && isRemedialParticipant(r)).length;
-    const kompeten = bucket.recaps.filter((r) => r.status === 'KOMPETEN').length;
-    const tidakKompeten = bucket.recaps.filter((r) => r.status === 'TIDAK KOMPETEN').length;
+    const kompeten = bucket.recaps.filter((r) => r.status === 'LULUS').length;
+    const tidakKompeten = bucket.recaps.filter((r) => r.status === 'TIDAK LULUS').length;
     const inProcess = bucket.recaps.filter((r) => r.status === 'PROSES').length;
     const passRatePct = present > 0 ? (kompeten / present) * 100 : 0;
 
@@ -645,7 +664,7 @@ export function exportRecapPdfByGroup({
       fg: [15, 118, 110] as [number, number, number],
     },
     {
-      title: 'LULUS (KOMPETEN)',
+      title: 'LULUS (AM >= NBL TOTAL)',
       value: String(totalExec.kompeten),
       sub: `${totalExec.passRatePct.toFixed(1)}% dari peserta hadir`,
       bg: [236, 253, 245] as [number, number, number],
@@ -653,7 +672,7 @@ export function exportRecapPdfByGroup({
       fg: [4, 120, 87] as [number, number, number],
     },
     {
-      title: 'TIDAK KOMPETEN',
+      title: 'TIDAK LULUS',
       value: String(totalExec.tidakKompeten),
       sub: totalExec.present > 0 ? `${((totalExec.tidakKompeten / totalExec.present) * 100).toFixed(1)}% dari peserta hadir` : '0.0%',
       bg: [254, 242, 242] as [number, number, number],
@@ -701,7 +720,7 @@ export function exportRecapPdfByGroup({
     marginX,
     cursorY,
     'Rekapitulasi Kehadiran & Kelulusan per Sesi Waktu',
-    'Ringkasan otomatis berdasarkan data peserta terdaftar dan validasi skor stase aktif.'
+    `Kelulusan otomatis: Total AM Peserta >= NBL Total (${totalNbl.toFixed(2)}) menggunakan ${getNblMethodShortLabel(effectiveNblMethod)}.`
   );
 
   const execHead = [
@@ -712,8 +731,8 @@ export function exportRecapPdfByGroup({
       'HADIR',
       'TIDAK HADIR',
       'PESERTA REMIDI',
-      'LULUS (KOMPETEN)',
-      'TIDAK KOMPETEN',
+      'LULUS',
+      'TIDAK LULUS',
       'DALAM PROSES',
       '% KELULUSAN',
     ],
@@ -845,32 +864,35 @@ export function exportRecapPdfByGroup({
   cursorY += 4.5;
 
   // Dynamic Column Widths across A4 Landscape (277mm usable)
-  const wNo = 7;
-  const wNim = 20;
-  const wName = 33;
-  const wPassCount = 13;
-  const wFinalAvg = 14;
-  const wStatus = 22;
+  const wNo = 6.5;
+  const wNim = 19;
+  const wName = 30;
+  const wTotalAm = 17;
+  const wPassCount = 13.5;
+  const wFinalAvg = 13;
+  const wStatus = 20;
   const restSlotCount = rotationSlots.filter((s) => s.type === 'REST').length;
   const activeSlotCount = rotationSlots.length - restSlotCount;
-  const wRest = 11;
-  const fixedColWidth = wNo + wNim + wName + wPassCount + wFinalAvg + wStatus;
+  const wRest = 10;
+  const fixedColWidth = wNo + wNim + wName + wTotalAm + wPassCount + wFinalAvg + wStatus;
   const activeWidthPool = contentWidth - fixedColWidth - restSlotCount * wRest;
   const wActive =
     activeSlotCount > 0
-      ? Math.max(16, Math.floor((activeWidthPool / activeSlotCount) * 10) / 10)
-      : 22;
+      ? Math.max(15, Math.floor((activeWidthPool / activeSlotCount) * 10) / 10)
+      : 20;
 
   const slotColStart = 3;
   const slotColEnd = slotColStart + rotationSlots.length - 1;
-  const passCountColIdx = slotColEnd + 1;
-  const finalAvgColIdx = slotColEnd + 2;
-  const statusColIdx = slotColEnd + 3;
+  const totalAmColIdx = slotColEnd + 1;
+  const passCountColIdx = slotColEnd + 2;
+  const finalAvgColIdx = slotColEnd + 3;
+  const statusColIdx = slotColEnd + 4;
 
   const matrixColumnStyles: Record<number, Record<string, unknown>> = {
     0: { halign: 'center', cellWidth: wNo },
     1: { halign: 'center', cellWidth: wNim, fontStyle: 'bold' },
     2: { halign: 'left', cellWidth: wName },
+    [totalAmColIdx]: { halign: 'center', cellWidth: wTotalAm, fontStyle: 'bold' },
     [passCountColIdx]: { halign: 'center', cellWidth: wPassCount, fontStyle: 'bold' },
     [finalAvgColIdx]: { halign: 'center', cellWidth: wFinalAvg, fontStyle: 'bold' },
     [statusColIdx]: { halign: 'center', cellWidth: wStatus, fontStyle: 'bold' },
@@ -893,11 +915,13 @@ export function exportRecapPdfByGroup({
         return `Stase ${slot.rotationNumber}\nISTIRAHAT`;
       }
       const st = slot.station!;
-      return `Stase ${st.order}\n${truncateText(st.name, 20)}`;
+      const cutoff = effectiveStationNblMap[st.id]?.cutoffScore ?? config.passingGrade;
+      return `Stase ${st.order}\n${truncateText(st.name, 16)}\nNBL: ${cutoff.toFixed(2)}`;
     }),
-    'JUMLAH\nKOMPETEN',
-    'HASIL\nAKHIR',
-    'KETERANGAN\nAKHIR',
+    `TOTAL AM\nNBL: ${totalNbl.toFixed(2)}`,
+    'STASE\nLULUS',
+    'RATA-RATA\nNILAI',
+    'STATUS\nKELULUSAN',
   ];
 
   sessionBuckets.forEach((bucket, bucketIdx) => {
@@ -913,8 +937,8 @@ export function exportRecapPdfByGroup({
       });
     }
 
-    const bucketKompeten = bucket.recaps.filter((r) => r.status === 'KOMPETEN').length;
-    const bucketTidak = bucket.recaps.filter((r) => r.status === 'TIDAK KOMPETEN').length;
+    const bucketLulus = bucket.recaps.filter((r) => r.status === 'LULUS').length;
+    const bucketTidak = bucket.recaps.filter((r) => r.status === 'TIDAK LULUS').length;
     const bucketTidakHadir = bucket.recaps.filter((r) => r.status === 'TIDAK HADIR').length;
     const bucketProses = bucket.recaps.filter((r) => r.status === 'PROSES').length;
 
@@ -935,7 +959,7 @@ export function exportRecapPdfByGroup({
     doc.setFontSize(7.4);
     doc.setTextColor(51, 65, 85);
     doc.text(
-      `Peserta: ${bucket.recaps.length}  |  Kompeten: ${bucketKompeten}  |  Tidak Kompeten: ${bucketTidak}${bucketTidakHadir > 0 ? `  |  Tidak Hadir: ${bucketTidakHadir}` : ''}${bucketProses > 0 ? `  |  Proses: ${bucketProses}` : ''}`,
+      `Peserta: ${bucket.recaps.length}  |  Lulus: ${bucketLulus}  |  Tidak Lulus: ${bucketTidak}${bucketTidakHadir > 0 ? `  |  Tidak Hadir: ${bucketTidakHadir}` : ''}${bucketProses > 0 ? `  |  Proses: ${bucketProses}` : ''}  |  NBL Total: ${totalNbl.toFixed(2)}`,
       pageWidth - marginX - 3,
       cursorY + 4.4,
       { align: 'right' }
@@ -949,7 +973,14 @@ export function exportRecapPdfByGroup({
         const st = slot.station!;
         const sc = rec.stationScores[st.id];
         if (!sc && absent) return 'TIDAK HADIR';
-        return buildStationCellText(sc, normalizeActiveAspects(st.activeAspects));
+        const scoreVal = sc
+          ? (rec.stationScoreValues?.[st.id] ?? getStandardChecklistScore(sc, st))
+          : undefined;
+        const cutoff = effectiveStationNblMap[st.id]?.cutoffScore ?? config.passingGrade;
+        const passed = sc
+          ? (rec.stationPassedMap?.[st.id] ?? (scoreVal ?? sc.finalScore) >= cutoff)
+          : undefined;
+        return buildStationCellText(sc, normalizeActiveAspects(st.activeAspects), scoreVal, passed);
       });
 
       const kelasPart = rec.student.kelas ? ` (${rec.student.kelas})` : '';
@@ -964,7 +995,8 @@ export function exportRecapPdfByGroup({
         rec.student.nim,
         nameCell,
         ...slotCells,
-        `${rec.passedStationsCount}/${rec.totalActiveStations}`,
+        rec.validatedCount > 0 ? rec.totalActualMark.toFixed(2) : '-',
+        `${rec.passedStationsCount} / ${rec.totalActiveStations} Stase`,
         rec.validatedCount > 0 ? rec.averageScore.toFixed(2) : '-',
         statusCell,
       ];
@@ -984,23 +1016,31 @@ export function exportRecapPdfByGroup({
     const slotFootCells = rotationSlots.map((slot) => {
       if (slot.type === 'REST') return '-';
       const st = slot.station!;
-      const vals = bucket.recaps
-        .map((r) => r.stationScores[st.id])
-        .filter((sc): sc is ScoreRecord => Boolean(sc));
-      if (vals.length === 0) return '-';
-      const avg = vals.reduce((sum, sc) => sum + sc.finalScore, 0) / vals.length;
-      const passCnt = vals.filter((sc) => sc.passedStation).length;
-      return `${avg.toFixed(2)}\n(${passCnt}/${vals.length} Lulus)`;
+      const cutoff = effectiveStationNblMap[st.id]?.cutoffScore ?? config.passingGrade;
+      const entries = bucket.recaps
+        .map((r) => {
+          const sc = r.stationScores[st.id];
+          if (!sc) return null;
+          const scoreVal = r.stationScoreValues?.[st.id] ?? getStandardChecklistScore(sc, st);
+          const passed = r.stationPassedMap?.[st.id] ?? scoreVal >= cutoff;
+          return { scoreVal, passed };
+        })
+        .filter((x): x is { scoreVal: number; passed: boolean } => Boolean(x));
+      if (entries.length === 0) return `NBL: ${cutoff.toFixed(2)}\n-`;
+      const avg = entries.reduce((sum, e) => sum + e.scoreVal, 0) / entries.length;
+      const passCnt = entries.filter((e) => e.passed).length;
+      return `NBL: ${cutoff.toFixed(2)}\nAvg: ${avg.toFixed(2)} (${passCnt}/${entries.length})`;
     });
 
     const footRow = [
       '',
       '',
-      'Rata-Rata Nilai Stase',
+      'NBL & Rata-Rata Stase',
       ...slotFootCells,
+      `NBL Total\n${totalNbl.toFixed(2)}`,
       '',
       bucketOverallAvg,
-      '',
+      `AM >= ${totalNbl.toFixed(2)}`,
     ];
 
     autoTable(doc, {
@@ -1015,8 +1055,8 @@ export function exportRecapPdfByGroup({
       theme: 'grid',
       styles: {
         font: 'helvetica',
-        fontSize: 5.7,
-        cellPadding: 1.4,
+        fontSize: 5.5,
+        cellPadding: 1.3,
         textColor: [15, 23, 42],
         lineColor: [203, 213, 225],
         lineWidth: 0.2,
@@ -1028,15 +1068,15 @@ export function exportRecapPdfByGroup({
         textColor: [255, 255, 255],
         fontStyle: 'bold',
         halign: 'center',
-        fontSize: 6.2,
-        cellPadding: 1.8,
+        fontSize: 6.0,
+        cellPadding: 1.7,
       },
       footStyles: {
-        fillColor: [240, 253, 250],
-        textColor: [15, 118, 110],
+        fillColor: [254, 249, 195],
+        textColor: [146, 64, 14],
         fontStyle: 'bold',
         halign: 'center',
-        fontSize: 6.2,
+        fontSize: 5.8,
       },
       columnStyles: matrixColumnStyles as Record<string, never>,
       didParseCell: (hookData) => {
@@ -1061,11 +1101,15 @@ export function exportRecapPdfByGroup({
             const st = slot?.station;
             const rec = bucket.recaps[hookData.row.index];
             const sc = st && rec ? rec.stationScores[st.id] : undefined;
-            if (sc) {
-              hookData.cell.styles.fillColor = sc.passedStation
+            if (sc && st && rec) {
+              const scoreVal =
+                rec.stationScoreValues?.[st.id] ?? getStandardChecklistScore(sc, st);
+              const cutoff = effectiveStationNblMap[st.id]?.cutoffScore ?? config.passingGrade;
+              const passedByNbl = rec.stationPassedMap?.[st.id] ?? scoreVal >= cutoff;
+              hookData.cell.styles.fillColor = passedByNbl
                 ? [240, 253, 244]
                 : [254, 242, 242];
-              hookData.cell.styles.textColor = sc.passedStation
+              hookData.cell.styles.textColor = passedByNbl
                 ? [6, 95, 70]
                 : [153, 27, 27];
             } else {
@@ -1073,14 +1117,23 @@ export function exportRecapPdfByGroup({
             }
           }
 
+          if (colIdx === totalAmColIdx) {
+            const rec = bucket.recaps[hookData.row.index];
+            if (rec && rec.validatedCount === rec.totalActiveStations && rec.totalActiveStations > 0) {
+              const passedAll = rec.totalActualMark >= rec.totalNbl;
+              hookData.cell.styles.fillColor = passedAll ? [236, 253, 245] : [254, 242, 242];
+              hookData.cell.styles.textColor = passedAll ? [4, 120, 87] : [185, 28, 28];
+            }
+          }
+
           if (colIdx === statusColIdx) {
             const statusText = String(hookData.cell.raw || '');
-            hookData.cell.styles.fontSize = 6.3;
+            hookData.cell.styles.fontSize = 6.2;
             hookData.cell.styles.fontStyle = 'bold';
-            if (statusText === 'KOMPETEN') {
+            if (statusText === 'LULUS') {
               hookData.cell.styles.fillColor = [209, 250, 229];
               hookData.cell.styles.textColor = [4, 120, 87];
-            } else if (statusText === 'TIDAK KOMPETEN') {
+            } else if (statusText === 'TIDAK LULUS') {
               hookData.cell.styles.fillColor = [254, 226, 226];
               hookData.cell.styles.textColor = [185, 28, 28];
             } else if (statusText.startsWith('TIDAK HADIR')) {

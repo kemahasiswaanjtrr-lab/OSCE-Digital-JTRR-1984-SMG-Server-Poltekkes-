@@ -104,6 +104,24 @@ export const EXAM_SESSION_NUMBERS: ExamSessionNumber[] = [1, 2, 3, 4, 5, 6, 7, 8
 
 export type QuestionPackageMode = '' | 'pre' | 'post';
 
+export type NblMethod = 'borderline_regression' | 'borderline_group';
+
+export interface StationNblInfo {
+  stationId: string;
+  method: NblMethod;
+  effectiveSource:
+    | 'borderline_regression'
+    | 'borderline_group'
+    | 'fallback_regression'
+    | 'fallback_group'
+    | 'default';
+  cutoffScore: number;
+  sampleCount: number;
+  borderlineCount: number;
+  intercept: number | null;
+  slope: number | null;
+}
+
 export interface ProdiConfig {
   prodiId: ProdiId;
   name: string;
@@ -112,7 +130,8 @@ export interface ProdiConfig {
   restStationPosition: number; // 1..totalRotations
   defaultCapacity: number;
   divisor: 12 | 14;
-  passingGrade: number; // 75
+  nblMethod?: NblMethod; // 'borderline_regression' (default) | 'borderline_group'
+  passingGrade: number; // 75 (fallback default NBL when statistical data insufficient)
   minPassStations: number; // 4
   examDate?: string; // ISO YYYY-MM-DD default/configured exam date
   enabledSessions?: number[]; // Subset of [1..10]
@@ -272,7 +291,7 @@ export interface ParticipantNotification {
   passedStation: boolean;
   globalRating: GlobalRatingCode | null;
   globalScore: 4 | 3 | 2 | 1 | null;
-  overallStatus: 'KOMPETEN' | 'TIDAK KOMPETEN' | 'PROSES';
+  overallStatus: 'LULUS' | 'TIDAK LULUS' | 'KOMPETEN' | 'TIDAK KOMPETEN' | 'PROSES';
   overallAverage: number;
   passedStationsCount: number;
   totalActiveStations: number;
@@ -429,11 +448,15 @@ export interface StudentRecapSummary {
   student: Student;
   groupName: string;
   stationScores: Record<string, ScoreRecord | undefined>;
+  stationPassedMap?: Record<string, boolean>;
+  stationScoreValues?: Record<string, number>;
   validatedCount: number;
   passedStationsCount: number;
   totalActiveStations: number;
+  totalActualMark: number;
+  totalNbl: number;
   averageScore: number;
   averageGlobalScore: number | null;
-  status: 'KOMPETEN' | 'TIDAK KOMPETEN' | 'PROSES' | 'TIDAK HADIR';
+  status: 'LULUS' | 'TIDAK LULUS' | 'PROSES' | 'TIDAK HADIR';
   isAbsent?: boolean;
 }

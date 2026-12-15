@@ -165,17 +165,17 @@ export const ParticipantPortal: React.FC = () => {
                   <div className="text-xs text-slate-500">Status Kelulusan</div>
                   <div
                     className={`mt-0.5 text-sm font-bold inline-flex items-center gap-1.5 ${
-                      rec.recap.status === 'KOMPETEN'
+                      rec.recap.status === 'LULUS'
                         ? 'text-emerald-700'
-                        : rec.recap.status === 'TIDAK KOMPETEN'
+                        : rec.recap.status === 'TIDAK LULUS'
                         ? 'text-red-700'
                         : rec.recap.status === 'TIDAK HADIR'
                         ? 'text-rose-700'
                         : 'text-amber-700'
                     }`}
                   >
-                    {rec.recap.status === 'KOMPETEN' && <CheckCircle2 className="w-4 h-4" />}
-                    {rec.recap.status === 'TIDAK KOMPETEN' && <XCircle className="w-4 h-4" />}
+                    {rec.recap.status === 'LULUS' && <CheckCircle2 className="w-4 h-4" />}
+                    {rec.recap.status === 'TIDAK LULUS' && <XCircle className="w-4 h-4" />}
                     {rec.recap.status === 'TIDAK HADIR' && <UserMinus className="w-4 h-4" />}
                     {rec.recap.status === 'PROSES' && <Clock className="w-4 h-4" />}
                     <span>{rec.recap.status}</span>
@@ -189,7 +189,7 @@ export const ParticipantPortal: React.FC = () => {
                     </div>
                   )}
                   <div className="text-xs font-mono-tabular text-slate-600 mt-0.5">
-                    Rata-rata: {rec.recap.validatedCount > 0 ? rec.recap.averageScore : '-'} · Lulus{' '}
+                    Total AM: {rec.recap.validatedCount > 0 ? rec.recap.totalActualMark.toFixed(2) : '-'} / NBL Total: {rec.recap.totalNbl.toFixed(2)} · Lulus{' '}
                     {rec.recap.passedStationsCount}/{rec.recap.totalActiveStations} Stase
                   </div>
                 </div>

@@ -23,6 +23,7 @@ import {
 import {
   EXAM_SESSION_NUMBERS,
   Group,
+  NblMethod,
   ParticipantNotification,
   ProdiConfig,
   ProdiId,
@@ -31,18 +32,24 @@ import {
 } from '../../types/osce';
 import {
   compareGroupsChronologically,
+  computeAllStationsNbl,
+  computeTotalNbl,
   evaluateStudentGraduation,
   formatIndonesianDate,
   formatMultiExamDatesFilenamePart,
   formatMultiExamDatesLabel,
   formatMultiSessionsFilenamePart,
   formatMultiSessionsLabel,
+  formatNblSourceNote,
   getAttendanceShortLabel,
   getItemExamDate,
   getItemSessionNumber,
+  getNblMethodLabel,
+  getStandardChecklistScore,
   isValidIsoDate,
   matchesMultiExamSchedule,
   normalizeExamDatesList,
+  normalizeNblMethod,
   normalizeSessionsList,
   sortGroupsChronologically,
 } from '../../utils/osceHelpers';
@@ -98,6 +105,10 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
   const [cloudScoresOverride, setCloudScoresOverride] = useState<ScoreRecord[] | null>(null);
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   const [deleting, setDeleting] = useState(false);
+  const [selectedNblMethod, setSelectedNblMethod] = useState<NblMethod>(() =>
+    normalizeNblMethod(configs[prodiId]?.nblMethod)
+  );
+  const [savingNblMethod, setSavingNblMethod] = useState(false);
   const [actionBanner, setActionBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
@@ -394,16 +405,56 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
     scheduleStudentIdSet,
   ]);
 
+  useEffect(() => {
+    setSelectedNblMethod(normalizeNblMethod(config.nblMethod));
+  }, [prodiId, config.nblMethod]);
+
+  const activeNblMethod = selectedNblMethod;
+
+  const handleSwitchNblMethod = async (nextMethod: NblMethod) => {
+    setSelectedNblMethod(nextMethod);
+    setSavingNblMethod(true);
+    try {
+      await fetch(`/api/admin/prodi-config/${prodiId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ...config,
+          divisor: 12,
+          nblMethod: nextMethod,
+        }),
+      });
+    } catch {
+      // Keep local recalculated method active even if offline
+    } finally {
+      setSavingNblMethod(false);
+    }
+  };
+
+  const stationNblMap = useMemo(
+    () => computeAllStationsNbl(config, scheduleFilteredScores, activeNblMethod),
+    [config, scheduleFilteredScores, activeNblMethod]
+  );
+
+  const totalNbl = useMemo(
+    () => computeTotalNbl(config, stationNblMap),
+    [config, stationNblMap]
+  );
+
   const recaps = useMemo(() => {
     return filteredStudents.map((s) =>
       evaluateStudentGraduation(
         s,
         groupMap.get(s.groupId)?.name || '-',
         config,
-        scheduleFilteredScores
+        scheduleFilteredScores,
+        stationNblMap
       )
     );
-  }, [filteredStudents, groupMap, config, scheduleFilteredScores]);
+  }, [filteredStudents, groupMap, config, scheduleFilteredScores, stationNblMap]);
 
   const selectedGroupLabel = useMemo(() => {
     if (groupId !== 'ALL') {
@@ -415,11 +466,11 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
 
   const summary = useMemo(() => {
     const total = recaps.length;
-    const kompeten = recaps.filter((r) => r.status === 'KOMPETEN').length;
-    const tidakKompeten = recaps.filter((r) => r.status === 'TIDAK KOMPETEN').length;
+    const lulus = recaps.filter((r) => r.status === 'LULUS').length;
+    const tidakLulus = recaps.filter((r) => r.status === 'TIDAK LULUS').length;
     const tidakHadir = recaps.filter((r) => r.status === 'TIDAK HADIR').length;
     const proses = recaps.filter((r) => r.status === 'PROSES').length;
-    return { total, kompeten, tidakKompeten, tidakHadir, proses };
+    return { total, lulus, tidakLulus, tidakHadir, proses };
   }, [recaps]);
 
   const prodiNotifications = useMemo(
@@ -476,6 +527,7 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
         groupId,
         examDates: normalizedSelectedDates.join(','),
         format,
+        nblMethod: activeNblMethod,
       });
       if (normalizedSelectedDates.length === 1) {
         params.set('examDate', normalizedSelectedDates[0]);
@@ -540,6 +592,8 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
         sessionFilter:
           normalizedSelectedSessions.length === 1 ? normalizedSelectedSessions[0] : 0,
         sessionsFilter: normalizedSelectedSessions,
+        stationNblMap,
+        nblMethod: activeNblMethod,
       });
       setActionBanner({
         type: 'ok',
@@ -837,10 +891,13 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
               </span>
             </div>
             <p className="text-sm text-slate-500 mt-1">
-              Rekapitulasi nilai stase, global rating, dan status kelulusan mahasiswa sesuai{' '}
-              <strong className="text-slate-700">tanggal ujian yang dipilih</strong>. Syarat KOMPETEN:
-              lulus minimal {config.minPassStations}/{config.stations.length} stase (PG ≥{' '}
-              {config.passingGrade}) &amp; rata-rata ≥ {config.passingGrade}.
+              Rekapitulasi nilai stase, global rating, Total AM Peserta, dan status kelulusan sesuai{' '}
+              <strong className="text-slate-700">tanggal ujian yang dipilih</strong>. Syarat{' '}
+              <strong className="text-emerald-700">LULUS</strong>: Total Actual Mark (AM) Peserta ≥{' '}
+              <strong className="font-mono-tabular text-amber-800">
+                NBL Total ({totalNbl.toFixed(2)})
+              </strong>
+              .
             </p>
           </div>
 
@@ -1146,6 +1203,67 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
         )}
       </div>
 
+      {/* Pemilih Metode Cut-off Score (NBL) Langsung (Pasca-Ujian) */}
+      <div className="bg-white border border-teal-200 rounded-xl p-4 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="text-xs sm:text-sm font-bold text-slate-900">
+              Metode Penentuan Nilai Batas Lulus (Cut-off Score / NBL) — Pasca-Ujian
+            </div>
+            <div className="text-xs text-slate-600">
+              Ganti metode langsung di sini untuk menghitung ulang NBL per Stase, NBL Total, Status
+              Kelulusan, dan hasil unduhan PDF/Excel/CSV secara instan.
+            </div>
+          </div>
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-300 shrink-0 self-start lg:self-auto">
+            <span className="text-[11px] font-semibold text-amber-900">
+              NBL Total ({config.stations.length} Stase):
+            </span>
+            <span className="text-sm font-bold font-mono-tabular text-amber-950">
+              {totalNbl.toFixed(2)}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg">
+          <button
+            type="button"
+            disabled={savingNblMethod}
+            onClick={() => void handleSwitchNblMethod('borderline_group')}
+            className={`px-3 py-2 rounded-md text-left transition-colors cursor-pointer ${
+              activeNblMethod === 'borderline_group'
+                ? 'bg-white text-slate-900 shadow-sm ring-1 ring-teal-600/40'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <div className="text-xs font-bold">Borderline Group Method</div>
+            <div className="text-[11px] text-slate-500">
+              Rata-rata nilai checklist (Y) peserta dengan Global Rating = 2 (Borderline)
+            </div>
+          </button>
+          <button
+            type="button"
+            disabled={savingNblMethod}
+            onClick={() => void handleSwitchNblMethod('borderline_regression')}
+            className={`px-3 py-2 rounded-md text-left transition-colors cursor-pointer ${
+              activeNblMethod === 'borderline_regression'
+                ? 'bg-white text-teal-900 shadow-sm ring-1 ring-teal-600/40'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <div className="text-xs font-bold flex items-center gap-1.5 flex-wrap">
+              <span>Borderline Regression Method</span>
+              <span className="px-1.5 py-0.2 rounded bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-bold">
+                Standar Nasional OSCE
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-500">
+              Regresi linear Y = a + bX pada titik X = 2 (Cut-off = a + 2b)
+            </div>
+          </button>
+        </div>
+      </div>
+
       {/* 4-Column Summary KPI Bar */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -1160,15 +1278,15 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
           )}
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-semibold text-emerald-700">Kompeten</div>
+          <div className="text-xs font-semibold text-emerald-700">Lulus (AM ≥ NBL Total)</div>
           <div className="text-2xl font-bold font-mono-tabular text-emerald-700 mt-1">
-            {summary.kompeten}
+            {summary.lulus}
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-semibold text-red-700">Tidak Kompeten</div>
+          <div className="text-xs font-semibold text-red-700">Tidak Lulus (AM &lt; NBL Total)</div>
           <div className="text-2xl font-bold font-mono-tabular text-red-700 mt-1">
-            {summary.tidakKompeten}
+            {summary.tidakLulus}
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -1185,7 +1303,22 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
         scores={scheduleFilteredScores}
         filteredStudents={filteredStudents}
         selectedGroupLabel={selectedGroupLabel}
+        stationNblMap={stationNblMap}
+        nblMethod={activeNblMethod}
       />
+
+      {/* Info Metode Cut-off Score (NBL) Aktif */}
+      <div className="bg-teal-50/70 border border-teal-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+        <div className="text-slate-700">
+          <span className="font-bold text-teal-900">Metode Aktif:</span>{' '}
+          <span className="font-semibold text-slate-900">
+            {getNblMethodLabel(activeNblMethod)}
+          </span>
+        </div>
+        <div className="text-slate-700 font-mono-tabular font-semibold">
+          Aturan Akhir: Total AM Peserta ≥ NBL Total ({totalNbl.toFixed(2)}) → LULUS
+        </div>
+      </div>
 
       {/* Live Matrix Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1217,16 +1350,38 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
                   <th className="px-3 py-3 min-w-44">Nama Mahasiswa</th>
                   <th className="px-3 py-3">Kelas</th>
                   <th className="px-3 py-3">Kelompok</th>
-                  {config.stations.map((st) => (
-                    <th key={st.id} className="px-3 py-3 text-center min-w-28" title={st.name}>
-                      <div className="font-mono-tabular">Stase {st.order}</div>
-                      <div className="font-normal text-slate-500 truncate max-w-28">{st.name}</div>
-                    </th>
-                  ))}
-                  <th className="px-3 py-3 text-center">Lulus</th>
+                  {config.stations.map((st) => {
+                    const nblInfo = stationNblMap[st.id];
+                    const cutoff = nblInfo?.cutoffScore ?? config.passingGrade;
+                    return (
+                      <th
+                        key={st.id}
+                        className="px-3 py-2.5 text-center min-w-32"
+                        title={`${st.name} — ${formatNblSourceNote(nblInfo)}`}
+                      >
+                        <div className="font-mono-tabular text-slate-800">Stase {st.order}</div>
+                        <div className="font-normal text-slate-500 truncate max-w-32 mx-auto">
+                          {st.name}
+                        </div>
+                        <div className="mt-1 inline-block px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold font-mono-tabular text-amber-800">
+                          NBL: {cutoff.toFixed(2)}
+                        </div>
+                      </th>
+                    );
+                  })}
+                  <th
+                    className="px-3 py-2.5 text-center min-w-36 bg-amber-50/50"
+                    title={`Jumlah seluruh nilai AM peserta dibandingkan dengan NBL Total (${totalNbl.toFixed(2)})`}
+                  >
+                    <div className="text-slate-900 font-bold">Total AM Peserta</div>
+                    <div className="mt-1 inline-block px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10px] font-bold font-mono-tabular text-amber-950">
+                      NBL Total: {totalNbl.toFixed(2)}
+                    </div>
+                  </th>
+                  <th className="px-3 py-3 text-center min-w-28">Total Stase Lulus</th>
                   <th className="px-3 py-3 text-center">Rata-Rata</th>
                   <th className="px-3 py-3 text-center">Rata Global</th>
-                  <th className="px-3 py-3 text-center min-w-36">Status Akhir</th>
+                  <th className="px-3 py-3 text-center min-w-36">Status Kelulusan</th>
                   <th className="px-2.5 py-3 text-center w-12">Aksi</th>
                 </tr>
               </thead>
@@ -1272,18 +1427,24 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
                             </td>
                           );
                         }
+                        const scoreValue =
+                          rec.stationScoreValues?.[st.id] ?? getStandardChecklistScore(sc, st);
+                        const cutoff = stationNblMap[st.id]?.cutoffScore ?? config.passingGrade;
+                        const passedByNbl =
+                          rec.stationPassedMap?.[st.id] ?? scoreValue >= cutoff;
                         return (
                           <td
                             key={st.id}
                             className="px-3 py-3 text-center font-mono-tabular group relative"
+                            title={`Nilai: ${scoreValue.toFixed(2)} | NBL Stase ${st.order}: ${cutoff.toFixed(2)} (${passedByNbl ? 'Lulus' : 'Tidak Lulus'})`}
                           >
                             <div className="inline-flex items-center justify-center gap-1">
                               <span
                                 className={`font-semibold ${
-                                  sc.passedStation ? 'text-emerald-700' : 'text-red-700'
+                                  passedByNbl ? 'text-emerald-700' : 'text-red-700'
                                 }`}
                               >
-                                {sc.finalScore}
+                                {scoreValue.toFixed(2)}
                               </span>
                               <button
                                 type="button"
@@ -1301,6 +1462,13 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
                                 <Trash2 className="w-3 h-3" />
                               </button>
                             </div>
+                            <div
+                              className={`text-[10px] font-bold ${
+                                passedByNbl ? 'text-emerald-700' : 'text-red-600'
+                              }`}
+                            >
+                              {passedByNbl ? 'Lulus' : 'Tidak Lulus'}
+                            </div>
                             {sc.globalRating && (
                               <div className="text-[11px] font-semibold text-slate-500">
                                 {sc.globalRating} ({sc.globalScore})
@@ -1309,8 +1477,21 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
                           </td>
                         );
                       })}
-                      <td className="px-3 py-3 text-center font-mono-tabular font-semibold text-slate-800">
-                        {rec.passedStationsCount}/{rec.totalActiveStations}
+                      <td
+                        className={`px-3 py-3 text-center font-mono-tabular font-bold whitespace-nowrap bg-amber-50/30 ${
+                          rec.validatedCount === rec.totalActiveStations &&
+                          rec.totalActiveStations > 0
+                            ? rec.totalActualMark >= rec.totalNbl
+                              ? 'text-emerald-700'
+                              : 'text-red-700'
+                            : 'text-slate-700'
+                        }`}
+                        title={`Total AM Peserta: ${rec.totalActualMark.toFixed(2)} vs NBL Total: ${rec.totalNbl.toFixed(2)}`}
+                      >
+                        {rec.validatedCount > 0 ? rec.totalActualMark.toFixed(2) : '-'}
+                      </td>
+                      <td className="px-3 py-3 text-center font-mono-tabular font-semibold text-slate-800 whitespace-nowrap">
+                        {rec.passedStationsCount} / {rec.totalActiveStations} Stase
                       </td>
                       <td className="px-3 py-3 text-center font-mono-tabular font-bold text-slate-900">
                         {rec.validatedCount > 0 ? rec.averageScore : '-'}
@@ -1321,9 +1502,9 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
                       <td className="px-3 py-3 text-center">
                         <span
                           className={`inline-flex items-center gap-1.5 text-xs font-bold ${
-                            rec.status === 'KOMPETEN'
+                            rec.status === 'LULUS'
                               ? 'text-emerald-700'
-                              : rec.status === 'TIDAK KOMPETEN'
+                              : rec.status === 'TIDAK LULUS'
                               ? 'text-red-700'
                               : rec.status === 'TIDAK HADIR'
                               ? 'text-rose-700'
@@ -1334,11 +1515,11 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
                               ? `${rec.student.attendanceStatus || 'Tidak Hadir'}${
                                   rec.student.attendanceNote ? ` — ${rec.student.attendanceNote}` : ''
                                 }`
-                              : undefined
+                              : `Total AM: ${rec.totalActualMark.toFixed(2)} | NBL Total: ${rec.totalNbl.toFixed(2)}`
                           }
                         >
-                          {rec.status === 'KOMPETEN' && <CheckCircle2 className="w-4 h-4" />}
-                          {rec.status === 'TIDAK KOMPETEN' && <XCircle className="w-4 h-4" />}
+                          {rec.status === 'LULUS' && <CheckCircle2 className="w-4 h-4" />}
+                          {rec.status === 'TIDAK LULUS' && <XCircle className="w-4 h-4" />}
                           {rec.status === 'TIDAK HADIR' && <UserMinus className="w-4 h-4" />}
                           {rec.status === 'PROSES' && <Clock className="w-4 h-4" />}
                           <span>{rec.status}</span>
@@ -1368,6 +1549,30 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
                   );
                 })}
               </tbody>
+              <tfoot className="bg-amber-50/80 border-t-2 border-amber-200 text-xs font-bold text-amber-950">
+                <tr>
+                  <td colSpan={6} className="px-3 py-2.5 text-right">
+                    Ringkasan Cut-off Score (NBL per Stase &amp; NBL Total):
+                  </td>
+                  {config.stations.map((st) => {
+                    const cutoff = stationNblMap[st.id]?.cutoffScore ?? config.passingGrade;
+                    return (
+                      <td
+                        key={st.id}
+                        className="px-3 py-2.5 text-center font-mono-tabular text-amber-900"
+                      >
+                        {cutoff.toFixed(2)}
+                      </td>
+                    );
+                  })}
+                  <td className="px-3 py-2.5 text-center font-mono-tabular text-amber-950 bg-amber-100/80">
+                    {totalNbl.toFixed(2)}
+                  </td>
+                  <td colSpan={5} className="px-3 py-2.5 text-left text-[11px] font-semibold text-amber-900">
+                    LULUS jika Total AM Peserta ≥ {totalNbl.toFixed(2)}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         )}

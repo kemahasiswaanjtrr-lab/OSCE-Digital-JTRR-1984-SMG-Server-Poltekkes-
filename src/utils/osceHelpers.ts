@@ -3,6 +3,7 @@ import type {
   ExaminerPlottingSchedule,
   ExaminerPublic,
   Group,
+  NblMethod,
   PlottingAssignment,
   ProdiConfig,
   ProdiId,
@@ -10,6 +11,7 @@ import type {
   QuestionPackageMode,
   ScoreRecord,
   StationConfig,
+  StationNblInfo,
   Student,
   StudentRecapSummary,
   TimerPhase,
@@ -113,13 +115,264 @@ export function getAttendanceShortLabel(
   return raw.replace(/^Tidak Hadir\s*-\s*/i, '') || 'Tidak Hadir';
 }
 
+export function normalizeNblMethod(raw?: unknown): NblMethod {
+  return raw === 'borderline_group' ? 'borderline_group' : 'borderline_regression';
+}
+
+export function getNblMethodLabel(method: NblMethod): string {
+  return method === 'borderline_group'
+    ? 'Borderline Group Method (Rata-Rata Kelompok Borderline)'
+    : 'Borderline Regression Method (Regresi Statistik — Standar Nasional OSCE)';
+}
+
+export function getNblMethodShortLabel(method: NblMethod): string {
+  return method === 'borderline_group' ? 'Borderline Group' : 'Borderline Regression';
+}
+
+export function formatNblSourceNote(info?: StationNblInfo | null): string {
+  if (!info) return 'Default NBL';
+  switch (info.effectiveSource) {
+    case 'borderline_regression':
+      return `Regresi Y = ${info.intercept?.toFixed(2) ?? '-'} + ${info.slope?.toFixed(2) ?? '-'}X (X=2, n=${info.sampleCount})`;
+    case 'borderline_group':
+      return `Rata-rata kelompok Borderline (X=2, n=${info.borderlineCount})`;
+    case 'fallback_regression':
+      return `Fallback Regresi (belum ada peserta Borderline, n=${info.sampleCount})`;
+    case 'fallback_group':
+      return `Fallback Rata-rata Borderline (variasi global rating=0, n=${info.borderlineCount})`;
+    default:
+      return `Standar Default (data statistik belum mencukupi, n=${info.sampleCount})`;
+  }
+}
+
+export function resolveGlobalNumericScore(
+  sc: Pick<ScoreRecord, 'globalScore' | 'globalRating'>
+): number | null {
+  if (
+    typeof sc.globalScore === 'number' &&
+    Number.isFinite(sc.globalScore) &&
+    sc.globalScore >= 1 &&
+    sc.globalScore <= 4
+  ) {
+    return sc.globalScore;
+  }
+  switch (sc.globalRating) {
+    case 'TL':
+      return 1;
+    case 'B':
+      return 2;
+    case 'L':
+      return 3;
+    case 'S':
+      return 4;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Standard OSCE checklist conversion:
+ * Y = (Jumlah Skor Aspek / Skor Maksimal Aspek) * 100
+ * Normalizes legacy /14 scores back to standard (activeAspects.length * 3) while keeping standard scores exact.
+ */
+export function getStandardChecklistScore(
+  sc: Pick<ScoreRecord, 'aspectScores' | 'totalPoints' | 'divisor' | 'finalScore'>,
+  station?: Pick<StationConfig, 'activeAspects'> | null
+): number {
+  const aspectEntries = sc.aspectScores ? Object.entries(sc.aspectScores) : [];
+  if (sc.divisor === 14 && aspectEntries.length > 0) {
+    const activeCount = station
+      ? normalizeActiveAspects(station.activeAspects).length
+      : Math.max(1, aspectEntries.length);
+    const maxPoints = Math.max(3, activeCount * 3);
+    const totalPts = Number.isFinite(Number(sc.totalPoints))
+      ? Number(sc.totalPoints)
+      : aspectEntries.reduce((sum, [, v]) => sum + Math.min(3, Math.max(0, Math.round(Number(v) || 0))), 0);
+    return Math.round(((totalPts * 100) / maxPoints) * 100) / 100;
+  }
+  const score = Number(sc.finalScore);
+  return Number.isFinite(score) ? Math.round(score * 100) / 100 : 0;
+}
+
+function clampNblScore(value: number): number {
+  return Math.round(Math.min(100, Math.max(0, value)) * 100) / 100;
+}
+
+function computeBorderlineRegressionResult(
+  pairs: Array<{ x: number; y: number }>
+): { cutoffScore: number; intercept: number; slope: number } | null {
+  const n = pairs.length;
+  if (n < 2) return null;
+  const meanX = pairs.reduce((s, p) => s + p.x, 0) / n;
+  const meanY = pairs.reduce((s, p) => s + p.y, 0) / n;
+  let sxx = 0;
+  let sxy = 0;
+  for (const p of pairs) {
+    const dx = p.x - meanX;
+    sxx += dx * dx;
+    sxy += dx * (p.y - meanY);
+  }
+  if (sxx <= 1e-9) return null;
+  const slope = sxy / sxx;
+  const intercept = meanY - slope * meanX;
+  const rawCutoff = intercept + 2 * slope;
+  return {
+    cutoffScore: clampNblScore(rawCutoff),
+    intercept: Math.round(intercept * 100) / 100,
+    slope: Math.round(slope * 100) / 100,
+  };
+}
+
+function computeBorderlineGroupResult(
+  pairs: Array<{ x: number; y: number }>
+): { cutoffScore: number; borderlineCount: number } | null {
+  const borderline = pairs.filter((p) => p.x === 2);
+  if (borderline.length === 0) return null;
+  const avg = borderline.reduce((s, p) => s + p.y, 0) / borderline.length;
+  return {
+    cutoffScore: clampNblScore(avg),
+    borderlineCount: borderline.length,
+  };
+}
+
+export function computeStationNbl(
+  station: Pick<StationConfig, 'id' | 'activeAspects'>,
+  stationScores: ScoreRecord[],
+  method: NblMethod = 'borderline_regression',
+  defaultPassingGrade: number = 75
+): StationNblInfo {
+  const safeDefault =
+    Number.isFinite(Number(defaultPassingGrade)) && Number(defaultPassingGrade) > 0
+      ? clampNblScore(Number(defaultPassingGrade))
+      : 75;
+
+  const pairs: Array<{ x: number; y: number }> = [];
+  for (const sc of stationScores) {
+    if (!sc.validated) continue;
+    const x = resolveGlobalNumericScore(sc);
+    if (x === null) continue;
+    const y = getStandardChecklistScore(sc, station);
+    if (!Number.isFinite(y)) continue;
+    pairs.push({ x, y });
+  }
+
+  const groupRes = computeBorderlineGroupResult(pairs);
+  const regRes = computeBorderlineRegressionResult(pairs);
+  const borderlineCount = groupRes?.borderlineCount ?? 0;
+
+  if (method === 'borderline_group') {
+    if (groupRes) {
+      return {
+        stationId: station.id,
+        method,
+        effectiveSource: 'borderline_group',
+        cutoffScore: groupRes.cutoffScore,
+        sampleCount: pairs.length,
+        borderlineCount,
+        intercept: regRes?.intercept ?? null,
+        slope: regRes?.slope ?? null,
+      };
+    }
+    if (regRes) {
+      return {
+        stationId: station.id,
+        method,
+        effectiveSource: 'fallback_regression',
+        cutoffScore: regRes.cutoffScore,
+        sampleCount: pairs.length,
+        borderlineCount: 0,
+        intercept: regRes.intercept,
+        slope: regRes.slope,
+      };
+    }
+    return {
+      stationId: station.id,
+      method,
+      effectiveSource: 'default',
+      cutoffScore: safeDefault,
+      sampleCount: pairs.length,
+      borderlineCount: 0,
+      intercept: null,
+      slope: null,
+    };
+  }
+
+  // Default: Borderline Regression Method (Y = a + bX, NBL = a + 2b)
+  if (regRes) {
+    return {
+      stationId: station.id,
+      method,
+      effectiveSource: 'borderline_regression',
+      cutoffScore: regRes.cutoffScore,
+      sampleCount: pairs.length,
+      borderlineCount,
+      intercept: regRes.intercept,
+      slope: regRes.slope,
+    };
+  }
+  if (groupRes) {
+    return {
+      stationId: station.id,
+      method,
+      effectiveSource: 'fallback_group',
+      cutoffScore: groupRes.cutoffScore,
+      sampleCount: pairs.length,
+      borderlineCount,
+      intercept: null,
+      slope: null,
+    };
+  }
+  return {
+    stationId: station.id,
+    method,
+    effectiveSource: 'default',
+    cutoffScore: safeDefault,
+    sampleCount: pairs.length,
+    borderlineCount,
+    intercept: null,
+    slope: null,
+  };
+}
+
+export function computeAllStationsNbl(
+  config: ProdiConfig,
+  scores: ScoreRecord[],
+  methodOverride?: NblMethod
+): Record<string, StationNblInfo> {
+  const method = normalizeNblMethod(methodOverride ?? config.nblMethod);
+  const result: Record<string, StationNblInfo> = {};
+  for (const st of config.stations) {
+    const stScores = scores.filter(
+      (s) => s.prodiId === config.prodiId && s.stationId === st.id && s.validated
+    );
+    result[st.id] = computeStationNbl(st, stScores, method, config.passingGrade || 75);
+  }
+  return result;
+}
+
+export function computeTotalNbl(
+  config: ProdiConfig,
+  stationNblMap: Record<string, StationNblInfo>
+): number {
+  const rawSum = config.stations.reduce(
+    (acc, st) => acc + (stationNblMap[st.id]?.cutoffScore ?? config.passingGrade ?? 75),
+    0
+  );
+  return Math.round(rawSum * 100) / 100;
+}
+
 export function evaluateStudentGraduation(
   student: Student,
   groupName: string,
   config: ProdiConfig,
-  allScores: ScoreRecord[]
+  allScores: ScoreRecord[],
+  stationNblMap?: Record<string, StationNblInfo>
 ): StudentRecapSummary {
+  const effectiveNblMap = stationNblMap ?? computeAllStationsNbl(config, allScores);
+  const totalNbl = computeTotalNbl(config, effectiveNblMap);
   const stationScores: Record<string, ScoreRecord | undefined> = {};
+  const stationPassedMap: Record<string, boolean> = {};
+  const stationScoreValues: Record<string, number> = {};
   const activeStations = config.stations;
   let validatedCount = 0;
   let passedStationsCount = 0;
@@ -138,18 +391,25 @@ export function evaluateStudentGraduation(
     stationScores[st.id] = rec;
     if (rec) {
       validatedCount++;
-      scoreSum += rec.finalScore;
-      if (rec.passedStation) {
+      const standardScore = getStandardChecklistScore(rec, st);
+      const cutoff = effectiveNblMap[st.id]?.cutoffScore ?? config.passingGrade ?? 75;
+      const passedByNbl = standardScore >= cutoff;
+      stationScoreValues[st.id] = standardScore;
+      stationPassedMap[st.id] = passedByNbl;
+      scoreSum += standardScore;
+      if (passedByNbl) {
         passedStationsCount++;
       }
-      if (typeof rec.globalScore === 'number') {
-        globalSum += rec.globalScore;
+      const gNumeric = resolveGlobalNumericScore(rec);
+      if (gNumeric !== null) {
+        globalSum += gNumeric;
         globalCount++;
       }
     }
   }
 
   const totalActiveStations = activeStations.length;
+  const totalActualMark = Math.round(scoreSum * 100) / 100;
   const averageScore =
     validatedCount > 0 ? Math.round((scoreSum / validatedCount) * 100) / 100 : 0;
 
@@ -165,18 +425,20 @@ export function evaluateStudentGraduation(
   let status: StudentRecapSummary['status'] =
     absent && validatedCount === 0 ? 'TIDAK HADIR' : 'PROSES';
   if (totalActiveStations > 0 && validatedCount === totalActiveStations) {
-    const meetsPassCount = passedStationsCount >= config.minPassStations;
-    const meetsAverage = fullAverage >= config.passingGrade;
-    status = meetsPassCount && meetsAverage ? 'KOMPETEN' : 'TIDAK KOMPETEN';
+    status = totalActualMark >= totalNbl ? 'LULUS' : 'TIDAK LULUS';
   }
 
   return {
     student,
     groupName,
     stationScores,
+    stationPassedMap,
+    stationScoreValues,
     validatedCount,
     passedStationsCount,
     totalActiveStations,
+    totalActualMark,
+    totalNbl,
     averageScore: validatedCount === totalActiveStations ? fullAverage : averageScore,
     averageGlobalScore,
     status,

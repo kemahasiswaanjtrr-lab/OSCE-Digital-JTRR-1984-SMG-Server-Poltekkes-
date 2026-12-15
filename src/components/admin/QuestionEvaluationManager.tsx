@@ -25,6 +25,7 @@ import {
   ExaminerPlottingSchedule,
   ExaminerPublic,
   Group,
+  NblMethod,
   PlottingAssignment,
   ProdiConfig,
   ProdiId,
@@ -34,16 +35,22 @@ import {
   Student,
 } from '../../types/osce';
 import {
+  computeAllStationsNbl,
+  computeTotalNbl,
   extractExamTitleFromQuestion,
   formatIndonesianDate,
   formatMultiExamDatesFilenamePart,
   formatMultiExamDatesLabel,
   formatMultiSessionsFilenamePart,
   formatMultiSessionsLabel,
+  formatNblSourceNote,
   getItemExamDate,
   getItemSessionNumber,
+  getNblMethodShortLabel,
+  getStandardChecklistScore,
   isValidIsoDate,
   normalizeExamDatesList,
+  normalizeNblMethod,
   normalizeSessionsList,
   resolveActiveQuestionForStation,
 } from '../../utils/osceHelpers';
@@ -146,6 +153,10 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
   );
   const [actionMsg, setActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [deletingFeedbackId, setDeletingFeedbackId] = useState<string | null>(null);
+  const [selectedNblMethod, setSelectedNblMethod] = useState<NblMethod>(() =>
+    normalizeNblMethod(configs[prodiId]?.nblMethod)
+  );
+  const [savingNblMethod, setSavingNblMethod] = useState<boolean>(false);
 
   // Maps for lookups
   const studentMap = useMemo(() => new Map(students.map((s) => [s.id, s])), [students]);
@@ -703,14 +714,23 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       }
     }
 
+    // Compute per-station Cut-off Score (NBL) strictly from scores matching selected dates & sessions
+    const activeNblMethod = selectedNblMethod;
+    const stationScopedScores = Array.from(buckets.values()).flatMap((b) => b.scores);
+    const stationNblMap = computeAllStationsNbl(config, stationScopedScores, activeNblMethod);
+    const stationById = new Map(config.stations.map((s) => [s.id, s]));
+
     // Convert buckets into final sorted QuestionEvaluationRow[]
     const rows: QuestionEvaluationRow[] = [];
     for (const b of buckets.values()) {
+      const stCfg = stationById.get(b.stationId);
+      const nblInfo = stationNblMap[b.stationId];
+      const cutoffScore = nblInfo?.cutoffScore ?? config.passingGrade ?? 75;
       const numericScores = b.scores
-        .map((s) => Number(s.finalScore))
+        .map((s) => getStandardChecklistScore(s, stCfg))
         .filter((n) => Number.isFinite(n));
       const testedStudentCount = numericScores.length;
-      const passedCount = b.scores.filter((s) => Boolean(s.passedStation)).length;
+      const passedCount = numericScores.filter((val) => val >= cutoffScore).length;
       const averageScore =
         testedStudentCount > 0
           ? Math.round((numericScores.reduce((a, c) => a + c, 0) / testedStudentCount) * 10) / 10
@@ -742,6 +762,9 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
         usedReason: Array.from(b.reasons).join(' · '),
         examDates: Array.from(b.examDates).sort(),
         sessions: Array.from(b.sessions).sort((a, c) => a - c),
+        cutoffScore,
+        nblMethod: activeNblMethod,
+        nblSourceNote: formatNblSourceNote(nblInfo),
         testedStudentCount,
         passedCount,
         passRatePct,
@@ -766,9 +789,8 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
     normalizedSelectedSessions,
     activeQuestionIds,
     prodiId,
-    config.stations,
-    config.activeQuestionPackage,
-    config.name,
+    config,
+    selectedNblMethod,
     prodiQuestions,
     groups,
     plotting,
@@ -779,6 +801,49 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
     studentMap,
     groupMap,
   ]);
+
+  useEffect(() => {
+    setSelectedNblMethod(normalizeNblMethod(config.nblMethod));
+  }, [prodiId, config.nblMethod]);
+
+  const handleSwitchNblMethod = async (nextMethod: NblMethod) => {
+    setSelectedNblMethod(nextMethod);
+    setSavingNblMethod(true);
+    try {
+      await fetch(`/api/admin/prodi-config/${prodiId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ...config,
+          divisor: 12,
+          nblMethod: nextMethod,
+        }),
+      });
+    } catch {
+      // Keep recalculated local method active even if offline
+    } finally {
+      setSavingNblMethod(false);
+    }
+  };
+
+  const totalNblSummary = useMemo(() => {
+    const stationCutoffMap = new Map<string, number>();
+    for (const r of evaluationRows) {
+      if (typeof r.cutoffScore === 'number' && !stationCutoffMap.has(r.stationId)) {
+        stationCutoffMap.set(r.stationId, r.cutoffScore);
+      }
+    }
+    const syntheticNblMap = computeAllStationsNbl(config, [], selectedNblMethod);
+    for (const [stId, val] of stationCutoffMap.entries()) {
+      if (syntheticNblMap[stId]) {
+        syntheticNblMap[stId] = { ...syntheticNblMap[stId], cutoffScore: val };
+      }
+    }
+    return computeTotalNbl(config, syntheticNblMap);
+  }, [config, evaluationRows, selectedNblMethod]);
 
   // Search filter only (all active stations automatically included)
   const visibleRows = useMemo(() => {
@@ -1050,6 +1115,61 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
             >
               <Download className="w-4 h-4 text-amber-700" />
               <span>Unduh CSV</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Pemilih Metode Cut-off Score (NBL) Langsung (Pasca-Ujian) */}
+        <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-3.5 space-y-2.5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+            <div className="text-xs sm:text-sm font-bold text-slate-900">
+              Metode Penentuan Nilai Batas Lulus (Cut-off Score / NBL) — Pasca-Ujian
+            </div>
+            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-300 self-start lg:self-auto">
+              <span className="text-[11px] font-semibold text-amber-900">
+                NBL Total ({config.stations.length} Stase):
+              </span>
+              <span className="text-xs sm:text-sm font-bold font-mono-tabular text-amber-950">
+                {totalNblSummary.toFixed(2)}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              disabled={savingNblMethod}
+              onClick={() => void handleSwitchNblMethod('borderline_group')}
+              className={`px-3 py-2 rounded-md text-left transition-colors cursor-pointer ${
+                selectedNblMethod === 'borderline_group'
+                  ? 'bg-white text-slate-900 shadow-sm ring-1 ring-teal-600/40'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <div className="text-xs font-bold">Borderline Group Method</div>
+              <div className="text-[11px] text-slate-500">
+                Rata-rata nilai checklist (Y) peserta dengan Global Rating = 2 (Borderline)
+              </div>
+            </button>
+            <button
+              type="button"
+              disabled={savingNblMethod}
+              onClick={() => void handleSwitchNblMethod('borderline_regression')}
+              className={`px-3 py-2 rounded-md text-left transition-colors cursor-pointer ${
+                selectedNblMethod === 'borderline_regression'
+                  ? 'bg-white text-teal-900 shadow-sm ring-1 ring-teal-600/40'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <div className="text-xs font-bold flex items-center gap-1.5 flex-wrap">
+                <span>Borderline Regression Method</span>
+                <span className="px-1.5 py-0.2 rounded bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-bold">
+                  Standar Nasional OSCE
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Regresi linear Y = a + bX pada titik X = 2 (Cut-off = a + 2b)
+              </div>
             </button>
           </div>
         </div>
@@ -1366,6 +1486,16 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
                     <span className="px-2.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-xs font-bold text-slate-800">
                       Stase {row.stationOrder}: {row.stationName}
                     </span>
+                    <span
+                      className="px-2.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-xs font-bold font-mono-tabular text-amber-900"
+                      title={row.nblSourceNote || 'Cut-off Score (NBL) Stase'}
+                    >
+                      NBL Stase: {(row.cutoffScore ?? config.passingGrade).toFixed(2)} (
+                      {getNblMethodShortLabel(
+                        normalizeNblMethod(row.nblMethod ?? config.nblMethod)
+                      )}
+                      )
+                    </span>
                     <span className="px-2.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900">
                       Kode/Paket: {row.questionCode}
                     </span>
@@ -1403,7 +1533,19 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
                 </div>
 
                 {/* Quantitative Summary Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0 xl:w-[420px]">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 shrink-0 xl:w-[500px]">
+                  <div
+                    className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-center"
+                    title={row.nblSourceNote || 'Cut-off Score (NBL) Stase'}
+                  >
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-800">
+                      Cut-off (NBL)
+                    </div>
+                    <div className="text-base font-bold font-mono-tabular text-amber-900 mt-0.5">
+                      {(row.cutoffScore ?? config.passingGrade).toFixed(2)}
+                    </div>
+                  </div>
+
                   <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-center">
                     <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
                       Peserta Diuji
@@ -1429,7 +1571,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
 
                   <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-center">
                     <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                      Kelulusan
+                      Lulus NBL
                     </div>
                     <div className="text-base font-bold font-mono-tabular text-emerald-700 mt-0.5">
                       {row.passRatePct !== null ? `${row.passRatePct}%` : '-'}
@@ -1572,8 +1714,9 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
                 Ingin Mengunduh Laporan Nilai Mahasiswa?
               </div>
               <p className="text-xs text-slate-600">
-                Matriks nilai mahasiswa per stase, status kelulusan KOMPETEN / TIDAK KOMPETEN, serta
-                ekspor PDF, Excel, dan CSV Laporan Nilai tersedia pada menu Laporan Nilai Mahasiswa.
+                Matriks nilai mahasiswa per stase, Total AM Peserta vs NBL Total, status kelulusan
+                LULUS / TIDAK LULUS, serta ekspor PDF, Excel, dan CSV Laporan Nilai tersedia pada
+                menu Laporan Nilai Mahasiswa.
               </p>
             </div>
           </div>

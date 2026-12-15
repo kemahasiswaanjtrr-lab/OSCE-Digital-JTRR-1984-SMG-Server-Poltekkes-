@@ -1132,7 +1132,10 @@ export async function syncAppStateToPocketBase(
         globalRating,
         globalScore: clampInt(notif.globalScore ?? 0, 0, 4, 0),
         overallStatus:
-          notif.overallStatus === 'KOMPETEN' || notif.overallStatus === 'TIDAK KOMPETEN'
+          notif.overallStatus === 'LULUS' ||
+          notif.overallStatus === 'TIDAK LULUS' ||
+          notif.overallStatus === 'KOMPETEN' ||
+          notif.overallStatus === 'TIDAK KOMPETEN'
             ? notif.overallStatus
             : 'PROSES',
         overallAverage: clampNum(notif.overallAverage, 0, 100, 0),
@@ -1551,7 +1554,10 @@ function assembleCollectionState(params: {
       globalRating,
       globalScore,
       overallStatus:
-        d.overallStatus === 'KOMPETEN' || d.overallStatus === 'TIDAK KOMPETEN'
+        d.overallStatus === 'LULUS' ||
+        d.overallStatus === 'TIDAK LULUS' ||
+        d.overallStatus === 'KOMPETEN' ||
+        d.overallStatus === 'TIDAK KOMPETEN'
           ? d.overallStatus
           : 'PROSES',
       overallAverage: Number(d.overallAverage || 0),

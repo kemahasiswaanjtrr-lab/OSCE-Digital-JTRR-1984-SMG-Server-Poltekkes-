@@ -3,24 +3,35 @@ import { BarChart3 } from 'lucide-react';
 import {
   GLOBAL_RATING_OPTIONS,
   GlobalRatingCode,
+  NblMethod,
   ProdiConfig,
   ScoreRecord,
+  StationNblInfo,
   Student,
 } from '../../types/osce';
+import {
+  computeAllStationsNbl,
+  formatNblSourceNote,
+  getNblMethodShortLabel,
+  getStandardChecklistScore,
+  normalizeNblMethod,
+} from '../../utils/osceHelpers';
 
 interface ScoreSummaryDashboardProps {
   config: ProdiConfig;
   scores: ScoreRecord[];
   filteredStudents: Student[];
   selectedGroupLabel: string;
+  stationNblMap?: Record<string, StationNblInfo>;
+  nblMethod?: NblMethod;
 }
 
 type ChartMode = 'distribution' | 'average';
 
 interface ScoreBandSummary {
   sangatBaik: number; // >= 85
-  kompeten: number;   // passingGrade .. 84.99 (or 75..84.99)
-  borderline: number; // 60 .. < passingGrade
+  kompeten: number;   // cutoff .. 84.99
+  borderline: number; // 60 .. < cutoff
   kurang: number;     // < 60
 }
 
@@ -31,6 +42,8 @@ interface StationDistributionStat {
   count: number;
   passedCount: number;
   passRate: number;
+  cutoffScore: number;
+  nblNote: string;
   average: number;
   min: number;
   max: number;
@@ -40,8 +53,8 @@ interface StationDistributionStat {
 
 const BAND_META = [
   { key: 'sangatBaik' as const, label: '85 - 100 (Sangat Baik)', short: '≥ 85', color: '#059669', textClass: 'text-emerald-700' },
-  { key: 'kompeten' as const, label: '75 - 84,9 (Lulus PG)', short: '75–84,9', color: '#0d9488', textClass: 'text-teal-700' },
-  { key: 'borderline' as const, label: '60 - 74,9 (Borderline)', short: '60–74,9', color: '#d97706', textClass: 'text-amber-700' },
+  { key: 'kompeten' as const, label: '≥ NBL – 84,9 (Lulus NBL)', short: '≥ NBL', color: '#0d9488', textClass: 'text-teal-700' },
+  { key: 'borderline' as const, label: '60 – < NBL (Di Bawah NBL)', short: '60–<NBL', color: '#d97706', textClass: 'text-amber-700' },
   { key: 'kurang' as const, label: '< 60 (Perlu Pembinaan)', short: '< 60', color: '#dc2626', textClass: 'text-red-700' },
 ];
 
@@ -50,9 +63,12 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
   scores,
   filteredStudents,
   selectedGroupLabel,
+  stationNblMap,
+  nblMethod,
 }) => {
   const [chartMode, setChartMode] = useState<ChartMode>('distribution');
   const [focusedStationId, setFocusedStationId] = useState<string | null>(null);
+  const effectiveMethod = normalizeNblMethod(nblMethod ?? config.nblMethod);
 
   const filteredStudentIds = useMemo(
     () => new Set(filteredStudents.map((s) => s.id)),
@@ -69,11 +85,19 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
     );
   }, [scores, config.prodiId, filteredStudentIds]);
 
+  const effectiveNblMap = useMemo(
+    () => stationNblMap ?? computeAllStationsNbl(config, validatedScores, effectiveMethod),
+    [stationNblMap, config, validatedScores, effectiveMethod]
+  );
+
   const stationStats = useMemo<StationDistributionStat[]>(() => {
-    const pg = config.passingGrade || 75;
+    const defaultPg = config.passingGrade || 75;
     return config.stations.map((st) => {
       const stScores = validatedScores.filter((sc) => sc.stationId === st.id);
       const count = stScores.length;
+      const nblInfo = effectiveNblMap[st.id];
+      const cutoffScore = nblInfo?.cutoffScore ?? defaultPg;
+      const nblNote = formatNblSourceNote(nblInfo);
 
       const bands: ScoreBandSummary = {
         sangatBaik: 0,
@@ -96,6 +120,8 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
           count: 0,
           passedCount: 0,
           passRate: 0,
+          cutoffScore,
+          nblNote,
           average: 0,
           min: 0,
           max: 0,
@@ -110,15 +136,15 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
       let max = -Infinity;
 
       for (const sc of stScores) {
-        const val = Number(sc.finalScore || 0);
+        const val = getStandardChecklistScore(sc, st);
         sum += val;
         if (val < min) min = val;
         if (val > max) max = val;
-        if (sc.passedStation) passedCount++;
+        if (val >= cutoffScore) passedCount++;
 
-        if (val >= 85) {
+        if (val >= 85 && val >= cutoffScore) {
           bands.sangatBaik++;
-        } else if (val >= pg) {
+        } else if (val >= cutoffScore) {
           bands.kompeten++;
         } else if (val >= 60) {
           bands.borderline++;
@@ -138,6 +164,8 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
         count,
         passedCount,
         passRate: Math.round((passedCount / count) * 100),
+        cutoffScore,
+        nblNote,
         average: Math.round((sum / count) * 100) / 100,
         min: Math.round(min * 100) / 100,
         max: Math.round(max * 100) / 100,
@@ -145,7 +173,7 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
         globalCounts,
       };
     });
-  }, [config.stations, config.passingGrade, validatedScores]);
+  }, [config.stations, config.passingGrade, validatedScores, effectiveNblMap]);
 
   const overallMetrics = useMemo(() => {
     const totalValidated = validatedScores.length;
@@ -159,8 +187,8 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
       };
     }
 
-    const totalSum = validatedScores.reduce((acc, s) => acc + Number(s.finalScore || 0), 0);
-    const totalPassed = validatedScores.filter((s) => s.passedStation).length;
+    const totalSum = stationStats.reduce((acc, st) => acc + st.average * st.count, 0);
+    const totalPassed = stationStats.reduce((acc, st) => acc + st.passedCount, 0);
     const populatedStations = stationStats.filter((st) => st.count > 0);
     const sortedByAvg = [...populatedStations].sort((a, b) => b.average - a.average);
 
@@ -211,7 +239,9 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
               {overallMetrics.totalValidated} skor tervalidasi
             </span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono-tabular">Batas Lulus ≥ {config.passingGrade}</span>
+            <span className="font-mono-tabular font-semibold text-teal-800">
+              NBL: {getNblMethodShortLabel(effectiveMethod)}
+            </span>
           </div>
         </div>
 
@@ -321,15 +351,15 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
               <div className="flex flex-wrap items-center gap-4">
                 <div className="inline-flex items-center gap-1.5">
                   <span className="w-3 h-3 rounded-xs bg-teal-600 shrink-0" aria-hidden="true" />
-                  <span>Rata-Rata ≥ PG ({config.passingGrade})</span>
+                  <span>Rata-Rata ≥ NBL Stase</span>
                 </div>
                 <div className="inline-flex items-center gap-1.5">
                   <span className="w-3 h-3 rounded-xs bg-red-600 shrink-0" aria-hidden="true" />
-                  <span>Rata-Rata &lt; PG ({config.passingGrade})</span>
+                  <span>Rata-Rata &lt; NBL Stase</span>
                 </div>
                 <div className="inline-flex items-center gap-1.5">
                   <span className="w-4 border-t-2 border-dashed border-amber-600 shrink-0" aria-hidden="true" />
-                  <span>Garis Passing Grade ({config.passingGrade})</span>
+                  <span>Garis Cut-off (NBL) Per Stase</span>
                 </div>
                 <div className="inline-flex items-center gap-1.5">
                   <span className="w-3 h-0.5 bg-slate-700 shrink-0" aria-hidden="true" />
@@ -375,31 +405,7 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
                 );
               })}
 
-              {/* Passing Grade Line in Average Mode */}
-              {chartMode === 'average' && (
-                <g>
-                  <line
-                    x1={padLeft}
-                    y1={padTop + plotHeight - (config.passingGrade / 100) * plotHeight}
-                    x2={chartWidth - padRight}
-                    y2={padTop + plotHeight - (config.passingGrade / 100) * plotHeight}
-                    stroke="#d97706"
-                    strokeWidth="1.5"
-                    strokeDasharray="5 4"
-                  />
-                  <text
-                    x={chartWidth - padRight - 2}
-                    y={padTop + plotHeight - (config.passingGrade / 100) * plotHeight - 5}
-                    textAnchor="end"
-                    fontSize="10"
-                    fontWeight="700"
-                    fill="#b45309"
-                    className="font-mono-tabular"
-                  >
-                    PG {config.passingGrade}
-                  </text>
-                </g>
-              )}
+              {/* Reference Baseline in Average Mode (individual station NBL markers drawn per bar) */}
 
               {/* Station Bars */}
               {stationStats.map((st, idx) => {
@@ -540,12 +546,13 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
                   );
                 }
 
-                // Average + Min/Max Whisker Mode
+                // Average + Min/Max Whisker Mode with per-station NBL line
                 const avgHeight = (st.average / 100) * plotHeight;
                 const avgY = padTop + plotHeight - avgHeight;
                 const maxY = padTop + plotHeight - (st.max / 100) * plotHeight;
                 const minY = padTop + plotHeight - (st.min / 100) * plotHeight;
-                const passesPg = st.average >= config.passingGrade;
+                const nblY = padTop + plotHeight - (st.cutoffScore / 100) * plotHeight;
+                const passesNbl = st.average >= st.cutoffScore;
 
                 return (
                   <g
@@ -572,8 +579,18 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
                       width={barWidth}
                       height={Math.max(2, avgHeight)}
                       rx={3}
-                      fill={passesPg ? '#0d9488' : '#dc2626'}
+                      fill={passesNbl ? '#0d9488' : '#dc2626'}
                       fillOpacity={0.85}
+                    />
+                    {/* Per-station Cut-off Score (NBL) dashed bar marker */}
+                    <line
+                      x1={x - 5}
+                      y1={nblY}
+                      x2={x + barWidth + 5}
+                      y2={nblY}
+                      stroke="#d97706"
+                      strokeWidth="2"
+                      strokeDasharray="4 2"
                     />
                     {/* Min-Max Range Whisker */}
                     <line
@@ -611,11 +628,12 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
                       x={cx}
                       y={padTop + plotHeight + 32}
                       textAnchor="middle"
-                      fontSize="10"
-                      fill="#64748b"
+                      fontSize="9.5"
+                      fill="#b45309"
+                      fontWeight="700"
                       className="font-mono-tabular"
                     >
-                      n={st.count}
+                      NBL {st.cutoffScore.toFixed(1)}
                     </text>
                   </g>
                 );
@@ -648,8 +666,15 @@ export const ScoreSummaryDashboard: React.FC<ScoreSummaryDashboardProps> = ({
                     </strong>
                   </span>
                   <span aria-hidden="true">·</span>
+                  <span title={activeStation.nblNote}>
+                    NBL Stase:{' '}
+                    <strong className="text-amber-700">
+                      {activeStation.cutoffScore.toFixed(2)}
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
                   <span>
-                    Lulus PG:{' '}
+                    Lulus NBL:{' '}
                     <strong className="text-emerald-700">
                       {activeStation.passedCount}/{activeStation.count} ({activeStation.passRate}%)
                     </strong>

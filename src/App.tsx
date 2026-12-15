@@ -2939,6 +2939,7 @@ export default function App() {
             plotting={appState.plotting}
             examinerSchedules={appState.examinerSchedules || []}
             scores={appState.scores}
+            questionEvaluations={appState.questionEvaluations || []}
             pauseLogs={appState.pauseLogs || []}
             questionBank={appState.questionBank}
             activeQuestionIds={appState.activeQuestionIds[activeProdiConfig.prodiId] || {}}

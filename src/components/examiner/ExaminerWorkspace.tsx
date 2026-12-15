@@ -32,6 +32,7 @@ import {
   PlottingAssignment,
   ProdiConfig,
   QUICK_FEEDBACK_TAGS,
+  QuestionEvaluationNote,
   QuestionItem,
   ScoreRecord,
   Student,
@@ -83,6 +84,7 @@ interface ExaminerWorkspaceProps {
   plotting: PlottingAssignment[];
   examinerSchedules?: ExaminerPlottingSchedule[];
   scores: ScoreRecord[];
+  questionEvaluations?: QuestionEvaluationNote[];
   pauseLogs?: PauseIncidentLog[];
   questionBank: QuestionItem[];
   activeQuestionIds: Record<string, string>;
@@ -200,6 +202,7 @@ export const ExaminerWorkspace: React.FC<ExaminerWorkspaceProps> = ({
   plotting,
   examinerSchedules = [],
   scores,
+  questionEvaluations = [],
   pauseLogs = [],
   questionBank,
   activeQuestionIds,
@@ -716,6 +719,8 @@ export const ExaminerWorkspace: React.FC<ExaminerWorkspaceProps> = ({
   const [quickTags, setQuickTags] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
   const [questionFeedback, setQuestionFeedback] = useState('');
+  const questionFeedbackDirtyRef = useRef(false);
+  const lastStationSessionEvalKeyRef = useRef('');
   const [savingQuestionEval, setSavingQuestionEval] = useState(false);
   const [questionEvalNotice, setQuestionEvalNotice] = useState<{
     type: 'ok' | 'err';
@@ -816,7 +821,7 @@ export const ExaminerWorkspace: React.FC<ExaminerWorkspaceProps> = ({
   );
 
   const persistScoreSnapshot = useCallback(
-    async (snap: ScoreSubmitSnapshot) => {
+    async (snap: ScoreSubmitSnapshot, options?: { skipRefresh?: boolean }) => {
       if (submittingRef.current) return;
       submittingRef.current = true;
 
@@ -917,7 +922,9 @@ export const ExaminerWorkspace: React.FC<ExaminerWorkspaceProps> = ({
           });
         }
 
-        await onRefreshState();
+        if (!options?.skipRefresh) {
+          await onRefreshState();
+        }
       } catch {
         const offlineRecord = buildOfflineScoreRecord(snap);
         enqueueOfflineItem({
@@ -1029,6 +1036,83 @@ export const ExaminerWorkspace: React.FC<ExaminerWorkspaceProps> = ({
     };
   }, [onRefreshState, token]);
 
+  const sessionEvalDate = useMemo(
+    () =>
+      (activeGroup ? getItemExamDate(activeGroup, '') : '') ||
+      (isValidIsoDate(kocActiveExamDate) ? kocActiveExamDate : prodiConfig.examDate) ||
+      getTodayIsoDate(),
+    [activeGroup, kocActiveExamDate, prodiConfig.examDate]
+  );
+
+  const sessionEvalNumber = useMemo(
+    () =>
+      activeGroup
+        ? getItemSessionNumber(activeGroup, kocActiveSession > 0 ? kocActiveSession : 1)
+        : kocActiveSession > 0
+        ? kocActiveSession
+        : 1,
+    [activeGroup, kocActiveSession]
+  );
+
+  const sessionEvaluationId = useMemo(() => {
+    if (!activeStation) return '';
+    const safeExaminerKey =
+      (user.id || displayedExaminerName || 'penguji')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 40) || 'penguji';
+    return `qeval_${prodiConfig.prodiId}_${activeStation.id}_${sessionEvalDate}_s${sessionEvalNumber}_${safeExaminerKey}`;
+  }, [
+    activeStation,
+    displayedExaminerName,
+    prodiConfig.prodiId,
+    sessionEvalDate,
+    sessionEvalNumber,
+    user.id,
+  ]);
+
+  const stationSessionEvalKey = activeStation
+    ? `${prodiConfig.prodiId}::${activeStation.id}::${sessionEvalDate}::s${sessionEvalNumber}`
+    : '';
+
+  const savedSessionEvaluation = useMemo(() => {
+    if (!activeStation || !sessionEvaluationId) return undefined;
+    return questionEvaluations.find(
+      (qe) =>
+        qe.id === sessionEvaluationId ||
+        (qe.prodiId === prodiConfig.prodiId &&
+          qe.stationId === activeStation.id &&
+          qe.examDate === sessionEvalDate &&
+          (qe.sessionNumber || 1) === sessionEvalNumber &&
+          qe.examinerId === user.id &&
+          !qe.scoreId)
+    );
+  }, [
+    activeStation,
+    prodiConfig.prodiId,
+    questionEvaluations,
+    sessionEvalDate,
+    sessionEvalNumber,
+    sessionEvaluationId,
+    user.id,
+  ]);
+
+  // Preserve questionFeedback across student switches within the same station & session;
+  // only reset or hydrate when switching to a different station/date/session (or initial load).
+  useEffect(() => {
+    if (lastStationSessionEvalKeyRef.current !== stationSessionEvalKey) {
+      lastStationSessionEvalKeyRef.current = stationSessionEvalKey;
+      questionFeedbackDirtyRef.current = false;
+      setQuestionEvalNotice(null);
+      setQuestionFeedback(savedSessionEvaluation?.feedback ?? '');
+      return;
+    }
+    if (!questionFeedbackDirtyRef.current && !questionFeedback.trim() && savedSessionEvaluation?.feedback) {
+      setQuestionFeedback(savedSessionEvaluation.feedback);
+    }
+  }, [stationSessionEvalKey, savedSessionEvaluation?.feedback, questionFeedback]);
+
   useEffect(() => {
     setFeedback(null);
     setSaveStatus(existingScore?.validated ? 'saved' : 'idle');
@@ -1037,13 +1121,11 @@ export const ExaminerWorkspace: React.FC<ExaminerWorkspaceProps> = ({
       setGlobalRating(existingScore.globalRating ?? null);
       setQuickTags([...existingScore.quickTags]);
       setNotes(existingScore.notes);
-      setQuestionFeedback(existingScore.questionFeedback ?? '');
     } else {
       setAspectScores({});
       setGlobalRating(null);
       setQuickTags([]);
       setNotes('');
-      setQuestionFeedback('');
     }
   }, [existingScore, activeStudent?.id, activeStation?.id, parsedOrderNumber]);
 
@@ -1064,6 +1146,111 @@ export const ExaminerWorkspace: React.FC<ExaminerWorkspaceProps> = ({
     setQuickTags((prev) =>
       prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
     );
+  };
+
+  const saveQuestionEvaluation = async (options?: {
+    isAutoSave?: boolean;
+    skipRefresh?: boolean;
+  }) => {
+    const cleanText = questionFeedback.trim();
+    if (!activeStation || !cleanText) {
+      if (!options?.isAutoSave) {
+        setQuestionEvalNotice({
+          type: 'err',
+          text: 'Tuliskan catatan/saran perbaikan soal terlebih dahulu sebelum menyimpan.',
+        });
+      }
+      return false;
+    }
+
+    const resolvedExamDate =
+      (activeGroup ? getItemExamDate(activeGroup, '') : '') ||
+      (activeStudent ? getItemExamDate(activeStudent, '') : '') ||
+      (isValidIsoDate(kocActiveExamDate) ? kocActiveExamDate : prodiConfig.examDate) ||
+      getTodayIsoDate();
+    const resolvedSessionNumber = activeGroup
+      ? getItemSessionNumber(activeGroup, kocActiveSession > 0 ? kocActiveSession : 1)
+      : kocActiveSession > 0
+      ? kocActiveSession
+      : 1;
+    const resolvedQuestionTitle = activeQuestion
+      ? extractExamTitleFromQuestion(activeQuestion) || activeQuestion.scenario.slice(0, 160)
+      : activeStation.detectedExamTitle || activeStation.name;
+
+    setSavingQuestionEval(true);
+    if (!options?.isAutoSave) {
+      setQuestionEvalNotice(null);
+    }
+    try {
+      const res = await fetch('/api/question-evaluations', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          evaluationId: sessionEvaluationId || undefined,
+          prodiId: prodiConfig.prodiId,
+          stationId: activeStation.id,
+          questionId: activeQuestion?.id || activeStation.syncedFromQuestionId || undefined,
+          questionCode:
+            activeQuestion?.variantLabel || activeStation.syncedQuestionLabel || undefined,
+          questionVariant:
+            activeQuestion?.variantLabel || activeStation.syncedQuestionLabel || undefined,
+          questionTitle: resolvedQuestionTitle,
+          examDate: resolvedExamDate,
+          sessionNumber: resolvedSessionNumber,
+          groupId: activeGroup?.id,
+          studentId: activeStudent?.id,
+          studentNim: activeStudent?.nim,
+          studentName: activeStudent?.name,
+          examinerName: displayedExaminerName,
+          feedback: cleanText,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setQuestionEvalNotice({
+          type: 'err',
+          text: data.error || 'Gagal menyimpan catatan evaluasi soal.',
+        });
+        return false;
+      }
+
+      if (data.evaluation) {
+        try {
+          await upsertQuestionEvaluationToPocketBase(data.evaluation);
+        } catch {
+          // PocketBase sync is best-effort if server offline/unmigrated
+        }
+      }
+
+      questionFeedbackDirtyRef.current = true;
+      setQuestionEvalNotice({
+        type: 'ok',
+        text: options?.isAutoSave
+          ? 'Catatan evaluasi soal ikut tersimpan otomatis ke Laporan Evaluasi Soal KOC & PocketBase.'
+          : 'Catatan evaluasi & saran perbaikan soal tersimpan untuk Laporan Evaluasi Soal KOC.',
+      });
+      if (!options?.skipRefresh) {
+        await onRefreshState();
+      }
+      return true;
+    } catch {
+      setQuestionEvalNotice({
+        type: 'err',
+        text: options?.isAutoSave
+          ? 'Catatan evaluasi soal gagal tersimpan otomatis (cek koneksi). Tekan "Simpan Evaluasi Soal" untuk mencoba lagi.'
+          : 'Gagal terhubung ke server saat menyimpan evaluasi soal.',
+      });
+      return false;
+    } finally {
+      setSavingQuestionEval(false);
+    }
+  };
+
+  const handleSaveStandaloneQuestionEvaluation = async () => {
+    await saveQuestionEvaluation({ isAutoSave: false, skipRefresh: false });
   };
 
   const handleSubmitScore = async () => {
@@ -1119,7 +1306,8 @@ export const ExaminerWorkspace: React.FC<ExaminerWorkspaceProps> = ({
       ? extractExamTitleFromQuestion(activeQuestion) || activeQuestion.scenario.slice(0, 160)
       : activeStation.detectedExamTitle || activeStation.name;
 
-    await persistScoreSnapshot({
+    const hasQuestionEvalText = questionFeedback.trim().length > 0;
+    const scoreSnapshot: ScoreSubmitSnapshot = {
       prodiId: prodiConfig.prodiId,
       student: activeStudent,
       stationId: activeStation.id,
@@ -1131,96 +1319,23 @@ export const ExaminerWorkspace: React.FC<ExaminerWorkspaceProps> = ({
       globalRating,
       quickTags: [...quickTags],
       notes,
-      questionFeedback,
+      // Session-level question feedback is auto-saved cleanly to questionEvaluations via saveQuestionEvaluation
+      questionFeedback: '',
       questionId: activeQuestion?.id || activeStation.syncedFromQuestionId || undefined,
       questionVariant:
         activeQuestion?.variantLabel || activeStation.syncedQuestionLabel || undefined,
       questionTitle: resolvedQuestionTitle,
       assessorName: user.isSharedExaminer ? assessorName : undefined,
-    });
-  };
+    };
 
-  const handleSaveStandaloneQuestionEvaluation = async () => {
-    const cleanText = questionFeedback.trim();
-    if (!activeStation || !cleanText) {
-      setQuestionEvalNotice({
-        type: 'err',
-        text: 'Tuliskan catatan/saran perbaikan soal terlebih dahulu sebelum menyimpan.',
-      });
-      return;
-    }
-
-    const resolvedExamDate =
-      (activeGroup ? getItemExamDate(activeGroup, '') : '') ||
-      (activeStudent ? getItemExamDate(activeStudent, '') : '') ||
-      (isValidIsoDate(kocActiveExamDate) ? kocActiveExamDate : prodiConfig.examDate) ||
-      getTodayIsoDate();
-    const resolvedSessionNumber = activeGroup
-      ? getItemSessionNumber(activeGroup, kocActiveSession > 0 ? kocActiveSession : 1)
-      : kocActiveSession > 0
-      ? kocActiveSession
-      : 1;
-    const resolvedQuestionTitle = activeQuestion
-      ? extractExamTitleFromQuestion(activeQuestion) || activeQuestion.scenario.slice(0, 160)
-      : activeStation.detectedExamTitle || activeStation.name;
-
-    setSavingQuestionEval(true);
-    setQuestionEvalNotice(null);
-    try {
-      const res = await fetch('/api/question-evaluations', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          prodiId: prodiConfig.prodiId,
-          stationId: activeStation.id,
-          questionId: activeQuestion?.id || activeStation.syncedFromQuestionId || undefined,
-          questionCode:
-            activeQuestion?.variantLabel || activeStation.syncedQuestionLabel || undefined,
-          questionVariant:
-            activeQuestion?.variantLabel || activeStation.syncedQuestionLabel || undefined,
-          questionTitle: resolvedQuestionTitle,
-          examDate: resolvedExamDate,
-          sessionNumber: resolvedSessionNumber,
-          groupId: activeGroup?.id,
-          studentId: activeStudent?.id,
-          studentNim: activeStudent?.nim,
-          studentName: activeStudent?.name,
-          examinerName: displayedExaminerName,
-          feedback: cleanText,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setQuestionEvalNotice({
-          type: 'err',
-          text: data.error || 'Gagal menyimpan catatan evaluasi soal.',
-        });
-        return;
-      }
-
-      if (data.evaluation) {
-        try {
-          await upsertQuestionEvaluationToPocketBase(data.evaluation);
-        } catch {
-          // PocketBase sync is best-effort if server offline/unmigrated
-        }
-      }
-
-      setQuestionEvalNotice({
-        type: 'ok',
-        text: 'Catatan evaluasi & saran perbaikan soal tersimpan untuk Laporan Evaluasi Soal KOC.',
-      });
+    if (hasQuestionEvalText) {
+      await Promise.all([
+        persistScoreSnapshot(scoreSnapshot, { skipRefresh: true }),
+        saveQuestionEvaluation({ isAutoSave: true, skipRefresh: true }),
+      ]);
       await onRefreshState();
-    } catch {
-      setQuestionEvalNotice({
-        type: 'err',
-        text: 'Gagal terhubung ke server saat menyimpan evaluasi soal.',
-      });
-    } finally {
-      setSavingQuestionEval(false);
+    } else {
+      await persistScoreSnapshot(scoreSnapshot);
     }
   };
 
@@ -2136,7 +2251,7 @@ export const ExaminerWorkspace: React.FC<ExaminerWorkspaceProps> = ({
               </div>
 
               <div>
-                <div className="flex items-center justify-between gap-2 mb-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                   <label className="block text-xs font-semibold text-slate-600">
                     Catatan Evaluasi & Saran Perbaikan Soal untuk KOC (Opsional)
                   </label>
@@ -2145,22 +2260,30 @@ export const ExaminerWorkspace: React.FC<ExaminerWorkspaceProps> = ({
                     disabled={savingQuestionEval || !questionFeedback.trim()}
                     onClick={() => void handleSaveStandaloneQuestionEvaluation()}
                     className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-45 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
-                    title="Simpan catatan evaluasi soal secara langsung ke Laporan Evaluasi Soal KOC & PocketBase"
+                    title="Simpan Evaluasi Soal (Otomatis ikut tersimpan saat Validasi & Kirim)"
                   >
                     <MessageSquare className="w-3 h-3" />
-                    <span>{savingQuestionEval ? 'Menyimpan...' : 'Simpan Evaluasi Soal'}</span>
+                    <span>
+                      {savingQuestionEval
+                        ? 'Menyimpan...'
+                        : 'Simpan Evaluasi Soal (Otomatis saat Validasi)'}
+                    </span>
                   </button>
                 </div>
                 <textarea
                   rows={3}
                   value={questionFeedback}
                   onChange={(e) => {
+                    questionFeedbackDirtyRef.current = true;
                     setQuestionFeedback(e.target.value);
                     if (questionEvalNotice) setQuestionEvalNotice(null);
                   }}
                   placeholder="Catatan lengkap mengenai kejelasan skenario, alat stase, kesesuaian waktu, atau saran perbaikan soal..."
                   className="w-full p-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Otomatis ikut tersimpan ke Laporan Evaluasi Soal KOC saat menekan &ldquo;Validasi &amp; Kirim&rdquo; dan tetap dipertahankan antar peserta dalam sesi ini.
+                </p>
                 {questionEvalNotice && (
                   <p
                     className={`mt-1 text-[11px] font-medium ${

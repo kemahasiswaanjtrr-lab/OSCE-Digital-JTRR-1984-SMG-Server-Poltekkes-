@@ -42,6 +42,8 @@ import {
   buildRotationSequence,
   calculateStationScore,
   compareGroupsChronologically,
+  computeAllStationsNbl,
+  computeTotalNbl,
   derivePhaseDurationSeconds,
   detectActiveAspectsFromQuestion,
   doesExaminerIdentityMatch,
@@ -57,6 +59,8 @@ import {
   getEffectiveStationDivisor,
   getItemExamDate,
   getItemSessionNumber,
+  getNblMethodLabel,
+  getStandardChecklistScore,
   getTodayIsoDate,
   isStudentAbsent,
   isValidIsoDate,
@@ -64,6 +68,7 @@ import {
   normalizeActiveAspects,
   normalizeEnabledSessions,
   normalizeExamDatesList,
+  normalizeNblMethod,
   normalizeProdiId,
   normalizeQuestionPackage,
   normalizeSessionNumber,
@@ -247,6 +252,7 @@ function createInitialStore(): PersistedStore {
         restStationPosition: 4,
         defaultCapacity: 7,
         divisor: 12,
+        nblMethod: 'borderline_regression',
         passingGrade: 75,
         minPassStations: 4,
         examDate: defaultExamDate,
@@ -263,6 +269,7 @@ function createInitialStore(): PersistedStore {
         restStationPosition: 4,
         defaultCapacity: 8,
         divisor: 12,
+        nblMethod: 'borderline_regression',
         passingGrade: 75,
         minPassStations: 4,
         examDate: defaultExamDate,
@@ -373,6 +380,7 @@ function loadStore(): PersistedStore {
         return {
           ...fb,
           ...(loaded || {}),
+          nblMethod: normalizeNblMethod(loaded?.nblMethod ?? fb.nblMethod),
           examDate,
           enabledSessions,
           activeExamDate,
@@ -2240,6 +2248,10 @@ app.put('/api/admin/prodi-config/:prodiId', requireAuth, requireAdmin, (req, res
     Math.max(1, Number(body.defaultCapacity ?? current.defaultCapacity))
   );
   const divisor: 12 | 14 = body.divisor === 14 ? 14 : 12;
+  const nblMethod =
+    body.nblMethod !== undefined
+      ? normalizeNblMethod(body.nblMethod)
+      : normalizeNblMethod(current.nblMethod);
   const passingGrade = Math.min(100, Math.max(1, Number(body.passingGrade ?? 75)));
   const minPassStations = Math.min(
     sanitizedStations.length,
@@ -2281,6 +2293,7 @@ app.put('/api/admin/prodi-config/:prodiId', requireAuth, requireAdmin, (req, res
     restStationPosition,
     defaultCapacity,
     divisor,
+    nblMethod,
     passingGrade,
     minPassStations,
     examDate,
@@ -5773,6 +5786,7 @@ app.post('/api/question-evaluations', requireAuth, (req: AuthedRequest, res) => 
     return;
   }
   const body = req.body as {
+    evaluationId?: string;
     prodiId?: ProdiId;
     stationId?: string;
     questionId?: string;
@@ -5835,7 +5849,11 @@ app.post('/api/question-evaluations', requireAuth, (req: AuthedRequest, res) => 
     1
   );
   const now = new Date().toISOString();
-  const id = `qeval-${crypto.randomUUID().slice(0, 12)}`;
+  const customId = String(body.evaluationId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_:-]/g, '')
+    .slice(0, 120);
+  const id = customId || `qeval-${crypto.randomUUID().slice(0, 12)}`;
   const effectiveExaminerName =
     String(body.examinerName || station.liveExaminerName || user.name || 'Dosen Penguji')
       .trim()
@@ -5891,7 +5909,12 @@ app.post('/api/question-evaluations', requireAuth, (req: AuthedRequest, res) => 
   if (!Array.isArray(store.questionEvaluations)) {
     store.questionEvaluations = [];
   }
-  store.questionEvaluations.unshift(note);
+  const existingEvalIdx = store.questionEvaluations.findIndex((item) => item.id === id);
+  if (existingEvalIdx >= 0) {
+    store.questionEvaluations[existingEvalIdx] = note;
+  } else {
+    store.questionEvaluations.unshift(note);
+  }
   saveStore();
   broadcastStateToAuthed();
   res.json({ evaluation: note });
@@ -6506,8 +6529,18 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
     return true;
   });
 
+  const effectiveNblMethod = normalizeNblMethod(req.query.nblMethod ?? config.nblMethod);
+  const stationNblMap = computeAllStationsNbl(config, relevantScores, effectiveNblMethod);
+  const totalNbl = computeTotalNbl(config, stationNblMap);
+
   const recaps = filteredStudents.map((st) =>
-    evaluateStudentGraduation(st, groupMap.get(st.groupId)?.name || '-', config, relevantScores)
+    evaluateStudentGraduation(
+      st,
+      groupMap.get(st.groupId)?.name || '-',
+      config,
+      relevantScores,
+      stationNblMap
+    )
   );
 
   const dateLabel = formatMultiExamDatesLabel(selectedDates, 10);
@@ -6518,10 +6551,13 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
   const sessPart = formatMultiSessionsFilenamePart(selectedSessions);
   const groupPart = groupObj ? `_${groupObj.name.replace(/[^a-zA-Z0-9_-]+/g, '_')}` : '';
 
-  const stationHeaders = config.stations.flatMap((s) => [
-    `Stase ${s.order}: ${s.name} (Nilai)`,
-    `Stase ${s.order} Global (S/L/B/TL · 4/3/2/1)`,
-  ]);
+  const stationHeaders = config.stations.flatMap((s) => {
+    const cutoff = stationNblMap[s.id]?.cutoffScore ?? config.passingGrade;
+    return [
+      `Stase ${s.order}: ${s.name} (NBL: ${cutoff.toFixed(2)})`,
+      `Stase ${s.order} Status & Global`,
+    ];
+  });
 
   const headers = [
     'No',
@@ -6532,10 +6568,11 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
     'Hari / Sesi',
     'Kelompok',
     ...stationHeaders,
-    'Stase Lulus',
+    `Total AM Peserta (NBL Total: ${totalNbl.toFixed(2)})`,
+    'Total Stase Lulus',
     'Rata-Rata Nilai',
     'Rata-Rata Global',
-    'Status Akhir',
+    'Status Kelulusan Akhir',
   ];
 
   const rowsData = recaps.map((rec, idx) => {
@@ -6548,9 +6585,15 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
     const stationValues = config.stations.flatMap((st) => {
       const sc = rec.stationScores[st.id];
       if (!sc) return ['-', '-'];
+      const scoreVal = rec.stationScoreValues?.[st.id] ?? getStandardChecklistScore(sc, st);
+      const cutoff = stationNblMap[st.id]?.cutoffScore ?? config.passingGrade;
+      const passedByNbl = rec.stationPassedMap?.[st.id] ?? scoreVal >= cutoff;
+      const passLabel = passedByNbl ? 'Lulus' : 'Tidak Lulus';
       const grText =
-        sc.globalRating && sc.globalScore ? `${sc.globalRating} (${sc.globalScore})` : '-';
-      return [sc.finalScore, grText];
+        sc.globalRating && sc.globalScore
+          ? `${passLabel} · ${sc.globalRating} (${sc.globalScore})`
+          : passLabel;
+      return [scoreVal, grText];
     });
     const statusDisplay =
       rec.status === 'TIDAK HADIR'
@@ -6565,12 +6608,32 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
       rec.student.daySession,
       rec.groupName,
       ...stationValues,
-      `${rec.passedStationsCount}/${rec.totalActiveStations}`,
+      rec.validatedCount > 0 ? rec.totalActualMark : '-',
+      `${rec.passedStationsCount} / ${rec.totalActiveStations} Stase`,
       rec.validatedCount > 0 ? rec.averageScore : '-',
       rec.averageGlobalScore !== null ? rec.averageGlobalScore : '-',
       statusDisplay,
     ];
   });
+
+  const nblSummaryRow: Array<string | number> = [
+    '',
+    '',
+    'RINGKASAN NBL PER STASE & NBL TOTAL',
+    '',
+    '',
+    '',
+    '',
+    ...config.stations.flatMap((st) => {
+      const cutoff = stationNblMap[st.id]?.cutoffScore ?? config.passingGrade;
+      return [Number(cutoff.toFixed(2)), 'NBL Stase'];
+    }),
+    Number(totalNbl.toFixed(2)),
+    `${config.stations.length} Stase Aktif`,
+    '',
+    '',
+    `LULUS jika Total AM >= ${totalNbl.toFixed(2)}`,
+  ];
 
   if (format === 'csv') {
     const escapeCsv = (val: string | number): string => {
@@ -6585,10 +6648,11 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
         `LAPORAN NILAI MAHASISWA OSCE — ${config.name.toUpperCase()} — TANGGAL ${dateLabel.toUpperCase()} — ${sessionLabel.toUpperCase()}`
       ),
       escapeCsv(
-        `Tanggal Ujian Terpilih: ${dateLabel} | Sesi Terpilih: ${sessionLabel} | Cakupan Stase: Semua Stase Aktif (${config.stations.length} Stase)${groupObj ? ` | Kelompok: ${groupObj.name}` : ''}`
+        `Tanggal Ujian Terpilih: ${dateLabel} | Sesi Terpilih: ${sessionLabel} | Metode NBL: ${getNblMethodLabel(effectiveNblMethod)} | NBL Total (${config.stations.length} Stase): ${totalNbl.toFixed(2)} | Syarat LULUS: Total AM Peserta >= NBL Total${groupObj ? ` | Kelompok: ${groupObj.name}` : ''}`
       ),
       '',
       headers.map(escapeCsv).join(','),
+      nblSummaryRow.map(escapeCsv).join(','),
       ...rowsData.map((r) => r.map(escapeCsv).join(',')),
     ];
     const csvContent = '\uFEFF' + csvLines.join('\r\n');
@@ -6611,10 +6675,11 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
 
   sheet.mergeCells(2, 1, 2, totalCols);
   sheet.getCell('A2').value =
-    `Tanggal Ujian: ${dateLabel} | Sesi: ${sessionLabel} | Cakupan: Semua Stase Aktif (${config.stations.length} Stase)${groupObj ? ` | Kelompok: ${groupObj.name}` : ''} | Ketentuan Lulus: Min. ${config.minPassStations}/${config.stations.length} stase (PG ≥ ${config.passingGrade}) & Rata-rata ≥ ${config.passingGrade} | Global Rating: S=4, L=3, B=2, TL=1`;
+    `Tanggal Ujian: ${dateLabel} | Sesi: ${sessionLabel} | Metode NBL: ${getNblMethodLabel(effectiveNblMethod)} | NBL Total (${config.stations.length} Stase Aktif): ${totalNbl.toFixed(2)} | Ketentuan Kelulusan: LULUS jika Total AM Peserta ≥ NBL Total (${totalNbl.toFixed(2)})${groupObj ? ` | Kelompok: ${groupObj.name}` : ''} | Global Rating: S=4, L=3, B=2, TL=1`;
   sheet.getCell('A2').font = { size: 10, italic: true, color: { argb: 'FF475569' } };
 
   sheet.getRow(4).values = headers;
+  sheet.getRow(4).height = 32;
   sheet.getRow(4).eachCell((cell) => {
     cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F766E' } };
@@ -6627,8 +6692,27 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
     };
   });
 
+  // Row 5: Ringkasan NBL per Stase & NBL Total
+  const nblRow = sheet.getRow(5);
+  nblRow.values = nblSummaryRow;
+  nblRow.eachCell((cell, col) => {
+    cell.font = { bold: true, color: { argb: 'FF92400E' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+    cell.alignment = { vertical: 'middle', horizontal: col === 3 ? 'left' : 'center' };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FFF59E0B' } },
+      left: { style: 'thin', color: { argb: 'FFF59E0B' } },
+      bottom: { style: 'medium', color: { argb: 'FFF59E0B' } },
+      right: { style: 'thin', color: { argb: 'FFF59E0B' } },
+    };
+  });
+
+  const stationColStart = 8; // 1-indexed Excel col after Kelompok (col 7)
+  const stationEndCol = stationColStart + config.stations.length * 2 - 1;
+  const totalAmCol = stationEndCol + 1;
+
   recaps.forEach((rec, idx) => {
-    const row = sheet.getRow(5 + idx);
+    const row = sheet.getRow(6 + idx);
     row.values = rowsData[idx];
 
     row.eachCell((cell, col) => {
@@ -6641,11 +6725,41 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
       if (col === 1 || col === 2 || col === 4 || col === 5 || col >= 8) {
         cell.alignment = { horizontal: 'center' };
       }
+
+      // Color-code each station's score & status cells based on station NBL
+      if (col >= stationColStart && col <= stationEndCol) {
+        const stIdx = Math.floor((col - stationColStart) / 2);
+        const st = config.stations[stIdx];
+        const sc = st ? rec.stationScores[st.id] : undefined;
+        if (st && sc) {
+          const scoreVal = rec.stationScoreValues?.[st.id] ?? getStandardChecklistScore(sc, st);
+          const cutoff = stationNblMap[st.id]?.cutoffScore ?? config.passingGrade;
+          const passedByNbl = rec.stationPassedMap?.[st.id] ?? scoreVal >= cutoff;
+          if (passedByNbl) {
+            cell.font = { bold: (col - stationColStart) % 2 === 0, color: { argb: 'FF047857' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0FDF4' } };
+          } else {
+            cell.font = { bold: (col - stationColStart) % 2 === 0, color: { argb: 'FFB91C1C' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF2F2' } };
+          }
+        }
+      }
+
+      if (col === totalAmCol && rec.validatedCount === rec.totalActiveStations && rec.totalActiveStations > 0) {
+        const passedTotal = rec.totalActualMark >= rec.totalNbl;
+        cell.font = { bold: true, color: { argb: passedTotal ? 'FF047857' : 'FFB91C1C' } };
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: passedTotal ? 'FFECFDF5' : 'FFFEF2F2' },
+        };
+      }
+
       if (col === totalCols) {
-        if (rec.status === 'KOMPETEN') {
+        if (rec.status === 'LULUS') {
           cell.font = { bold: true, color: { argb: 'FF047857' } };
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
-        } else if (rec.status === 'TIDAK KOMPETEN') {
+        } else if (rec.status === 'TIDAK LULUS') {
           cell.font = { bold: true, color: { argb: 'FFB91C1C' } };
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
         } else if (rec.status === 'TIDAK HADIR') {
@@ -6664,11 +6778,12 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
     { width: 14 },
     { width: 20 },
     { width: 15 },
-    ...config.stations.flatMap(() => [{ width: 18 }, { width: 18 }]),
-    { width: 13 },
+    ...config.stations.flatMap(() => [{ width: 22 }, { width: 20 }]),
+    { width: 24 },
+    { width: 18 },
     { width: 15 },
     { width: 16 },
-    { width: 18 },
+    { width: 20 },
   ];
 
   const buffer = await workbook.xlsx.writeBuffer();

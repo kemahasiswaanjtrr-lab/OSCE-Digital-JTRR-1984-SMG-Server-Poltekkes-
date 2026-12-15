@@ -1,12 +1,14 @@
 import * as XLSX from 'xlsx';
-import { ProdiConfig, ProdiId } from '../types/osce';
+import { NblMethod, ProdiConfig, ProdiId } from '../types/osce';
 import {
   formatIndonesianDate,
   formatMultiExamDatesFilenamePart,
   formatMultiExamDatesLabel,
   formatMultiSessionsFilenamePart,
   formatMultiSessionsLabel,
+  getNblMethodLabel,
   normalizeExamDatesList,
+  normalizeNblMethod,
   normalizeSessionsList,
 } from './osceHelpers';
 
@@ -48,6 +50,9 @@ export interface QuestionEvaluationRow {
   usedReason?: string;
   examDates: string[]; // ISO dates
   sessions: number[];
+  cutoffScore?: number;
+  nblMethod?: NblMethod;
+  nblSourceNote?: string;
   testedStudentCount: number;
   passedCount: number;
   passRatePct: number | null;
@@ -138,6 +143,20 @@ function formatFullFeedbackBlock(feedbacks: QuestionFeedbackEntry[]): string {
 export function exportQuestionEvaluationExcel(params: ExportQuestionEvaluationParams): string {
   const { config, rows } = params;
   const { scopeDateText, scopeSessText } = resolveEvaluationScope(params);
+  const activeMethod = normalizeNblMethod(rows[0]?.nblMethod ?? config.nblMethod);
+  const stationCutoffMap = new Map<string, number>();
+  for (const r of rows) {
+    if (typeof r.cutoffScore === 'number' && !stationCutoffMap.has(r.stationId)) {
+      stationCutoffMap.set(r.stationId, r.cutoffScore);
+    }
+  }
+  const totalNbl =
+    Math.round(
+      config.stations.reduce(
+        (sum, st) => sum + (stationCutoffMap.get(st.id) ?? config.passingGrade ?? 75),
+        0
+      ) * 100
+    ) / 100;
 
   // =========================================================================
   // SHEET 1: Ringkasan Evaluasi Soal Terpakai Pada Tanggal Terpilih
@@ -147,13 +166,14 @@ export function exportQuestionEvaluationExcel(params: ExportQuestionEvaluationPa
     'Program Studi',
     'Stase',
     'Nama Stase',
+    'Cut-off Score (NBL)',
     'Kode / Paket Soal',
     'Judul Soal / Pemeriksaan',
     'Dosen Penguji Bertugas',
     'Tanggal Ujian',
     'Sesi',
     'Mahasiswa Diuji',
-    'Lulus Stase',
+    'Lulus NBL',
     '% Kelulusan',
     'Rata-Rata Nilai',
     'Nilai Tertinggi',
@@ -168,7 +188,7 @@ export function exportQuestionEvaluationExcel(params: ExportQuestionEvaluationPa
       `LAPORAN HASIL EVALUASI SOAL OSCE — ${config.name.toUpperCase()} — TANGGAL ${scopeDateText.toUpperCase()} (${scopeSessText.toUpperCase()})`,
     ],
     [
-      `Tanggal Ujian: ${scopeDateText} | Sesi: ${scopeSessText} | Cakupan Stase: Semua Stase Aktif | Passing Grade ≥ ${config.passingGrade} | Hanya Menampilkan Soal yang Digunakan/Diujikan pada Tanggal & Sesi Terpilih | Dicetak: ${new Date().toLocaleString('id-ID')}`,
+      `Tanggal Ujian: ${scopeDateText} | Sesi: ${scopeSessText} | Metode NBL: ${getNblMethodLabel(activeMethod)} | NBL Total (${config.stations.length} Stase): ${totalNbl.toFixed(2)} | Hanya Soal Terpakai pada Tanggal & Sesi Terpilih | Dicetak: ${new Date().toLocaleString('id-ID')}`,
     ],
     [],
     summaryHeaders,
@@ -182,12 +202,14 @@ export function exportQuestionEvaluationExcel(params: ExportQuestionEvaluationPa
     const sessionsText =
       row.sessions.length > 0 ? row.sessions.map((s) => `Sesi ${s}`).join(', ') : scopeSessText;
     const examinersText = row.examinerNames.length > 0 ? row.examinerNames.join(', ') : '-';
+    const cutoff = row.cutoffScore ?? config.passingGrade;
 
     summaryRows.push([
       idx + 1,
       row.prodiName || config.name,
       `Stase ${row.stationOrder}`,
       row.stationName,
+      Number(cutoff.toFixed(2)),
       row.questionCode || row.variantLabel,
       row.examTitle,
       examinersText,
@@ -263,6 +285,7 @@ export function exportQuestionEvaluationExcel(params: ExportQuestionEvaluationPa
     { wch: 10 },
     { wch: 24 },
     { wch: 18 },
+    { wch: 18 },
     { wch: 36 },
     { wch: 30 },
     { wch: 18 },
@@ -313,19 +336,34 @@ function escapeCsvCell(val: string | number): string {
 export function exportQuestionEvaluationCsv(params: ExportQuestionEvaluationParams): string {
   const { config, rows } = params;
   const { scopeDateText, scopeSessText } = resolveEvaluationScope(params);
+  const activeMethod = normalizeNblMethod(rows[0]?.nblMethod ?? config.nblMethod);
+  const stationCutoffMap = new Map<string, number>();
+  for (const r of rows) {
+    if (typeof r.cutoffScore === 'number' && !stationCutoffMap.has(r.stationId)) {
+      stationCutoffMap.set(r.stationId, r.cutoffScore);
+    }
+  }
+  const totalNbl =
+    Math.round(
+      config.stations.reduce(
+        (sum, st) => sum + (stationCutoffMap.get(st.id) ?? config.passingGrade ?? 75),
+        0
+      ) * 100
+    ) / 100;
 
   const headers = [
     'No',
     'Program Studi',
     'Stase',
     'Nama Stase',
+    'Cut-off Score (NBL)',
     'Kode / Paket Soal',
     'Judul Soal',
     'Dosen Penguji Bertugas',
     'Tanggal Ujian',
     'Sesi',
     'Mahasiswa Diuji',
-    'Lulus Stase',
+    'Lulus NBL',
     '% Kelulusan',
     'Rata-Rata Nilai',
     'Nilai Tertinggi',
@@ -344,7 +382,7 @@ export function exportQuestionEvaluationCsv(params: ExportQuestionEvaluationPara
       `LAPORAN HASIL EVALUASI SOAL OSCE — ${config.name.toUpperCase()} — TANGGAL ${scopeDateText.toUpperCase()} (${scopeSessText.toUpperCase()})`
     ),
     escapeCsvCell(
-      `Tanggal Ujian: ${scopeDateText} | Sesi: ${scopeSessText} | Cakupan Stase: Semua Stase Aktif | Passing Grade >= ${config.passingGrade} | Hanya Soal Terpakai pada Tanggal & Sesi Terpilih`
+      `Tanggal Ujian: ${scopeDateText} | Sesi: ${scopeSessText} | Metode NBL: ${getNblMethodLabel(activeMethod)} | NBL Total (${config.stations.length} Stase): ${totalNbl.toFixed(2)} | Hanya Soal Terpakai pada Tanggal & Sesi Terpilih`
     ),
     '',
     headers.map(escapeCsvCell).join(','),
@@ -359,10 +397,12 @@ export function exportQuestionEvaluationCsv(params: ExportQuestionEvaluationPara
     const sessionsText =
       row.sessions.length > 0 ? row.sessions.map((s) => `Sesi ${s}`).join(', ') : scopeSessText;
     const examinersText = row.examinerNames.length > 0 ? row.examinerNames.join('; ') : '-';
+    const cutoff = row.cutoffScore ?? config.passingGrade;
     const baseCols: Array<string | number> = [
       row.prodiName || config.name,
       `Stase ${row.stationOrder}`,
       row.stationName,
+      Number(cutoff.toFixed(2)),
       row.questionCode || row.variantLabel,
       row.examTitle,
       examinersText,

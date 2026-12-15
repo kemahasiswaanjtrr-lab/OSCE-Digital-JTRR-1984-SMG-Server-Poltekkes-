@@ -37,6 +37,7 @@ import {
   matchesExamSchedule,
   normalizeActiveAspects,
   normalizeEnabledSessions,
+  normalizeNblMethod,
   normalizeProdiId,
   normalizeQuestionPackage,
   parseFlexibleExamDate,
@@ -409,6 +410,8 @@ export const ProdiStationSettings: React.FC<ProdiStationSettingsProps> = ({
 
     const normalizedDraft: ProdiConfig = {
       ...draft,
+      divisor: 12,
+      nblMethod: normalizeNblMethod(draft.nblMethod),
       examDate: cleanExamDate,
       enabledSessions: cleanEnabledSessions,
       activeExamDate: isValidIsoDate(draft.activeExamDate)
@@ -555,64 +558,73 @@ export const ProdiStationSettings: React.FC<ProdiStationSettingsProps> = ({
             />
           </div>
 
-          <div>
+          <div className="sm:col-span-2 lg:col-span-2">
             <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-              Mode Pembagi Skor Stase
+              Metode Penentuan Nilai Batas Lulus (Cut-off Score / NBL)
             </label>
-            <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-lg min-h-11">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-lg">
               <button
                 type="button"
-                onClick={() => setDraft((p) => ({ ...p, divisor: 12 }))}
-                title="Otomatis mengikuti Jumlah Aspek Aktif × 3 (mis. 3 aspek=/9, 4 aspek=/12)"
-                className={`rounded-md text-xs font-mono-tabular font-semibold cursor-pointer ${
-                  draft.divisor === 12 ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                onClick={() =>
+                  setDraft((p) => ({ ...p, divisor: 12, nblMethod: 'borderline_group' }))
+                }
+                title="NBL stase dihitung dari rata-rata nilai checklist (Y) mahasiswa dengan Global Rating = 2 (Borderline)"
+                className={`px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer ${
+                  normalizeNblMethod(draft.nblMethod) === 'borderline_group'
+                    ? 'bg-white text-slate-900 shadow-sm ring-1 ring-teal-600/30'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Aspek × 3 (/12)
+                <div className="text-xs font-bold leading-tight">Borderline Group Method</div>
+                <div className="text-[10px] text-slate-500 mt-0.5 leading-tight">
+                  Metode Rata-Rata Kelompok Borderline
+                </div>
               </button>
               <button
                 type="button"
-                onClick={() => setDraft((p) => ({ ...p, divisor: 14 }))}
-                title="Pembagi khusus /14 saat 4 aspek aktif (lainnya tetap Aspek × 3)"
-                className={`rounded-md text-xs font-mono-tabular font-semibold cursor-pointer ${
-                  draft.divisor === 14 ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                onClick={() =>
+                  setDraft((p) => ({ ...p, divisor: 12, nblMethod: 'borderline_regression' }))
+                }
+                title="NBL stase dihitung dari regresi linear sederhana Y = a + bX pada titik X = 2 (Standar Nasional OSCE)"
+                className={`px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer ${
+                  normalizeNblMethod(draft.nblMethod) === 'borderline_regression'
+                    ? 'bg-white text-teal-900 shadow-sm ring-1 ring-teal-600/40'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                / 14 (4 Aspek)
+                <div className="text-xs font-bold leading-tight flex items-center gap-1.5 flex-wrap">
+                  <span>Borderline Regression Method</span>
+                  <span className="px-1.5 py-0.2 rounded bg-teal-50 text-teal-700 border border-teal-200 text-[9px] font-bold">
+                    Default
+                  </span>
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5 leading-tight">
+                  Regresi Statistik — Standar Nasional OSCE
+                </div>
               </button>
             </div>
           </div>
 
-          <div>
+          <div className="sm:col-span-2 lg:col-span-3">
             <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-              Syarat Lulus (Min. Stase / PG)
+              Syarat Kelulusan Akhir (Otomatis Mengikuti Metode NBL)
             </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                min={1}
-                max={draft.stations.length}
-                value={draft.minPassStations}
-                onChange={(e) =>
-                  setDraft((p) => ({
-                    ...p,
-                    minPassStations: Math.min(draft.stations.length, Math.max(1, Number(e.target.value))),
-                  }))
-                }
-                className="w-1/2 min-h-11 px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono-tabular"
-                title="Minimal stase lulus"
-              />
-              <input
-                type="number"
-                min={1}
-                max={100}
-                value={draft.passingGrade}
-                onChange={(e) =>
-                  setDraft((p) => ({ ...p, passingGrade: Math.max(1, Number(e.target.value)) }))
-                }
-                className="w-1/2 min-h-11 px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono-tabular"
-                title="Passing grade"
-              />
+            <div className="rounded-lg border border-teal-200 bg-teal-50/70 px-3.5 py-2.5 space-y-1">
+              <div className="text-xs font-bold text-teal-900">
+                Kelulusan Otomatis: Total Actual Mark (AM) Peserta ≥ NBL Total Seluruh Stase Aktif
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                NBL tiap stase ({draft.stations.length} stase aktif) dan{' '}
+                <strong className="text-slate-800">NBL Total (∑ NBL Stase)</strong> dihitung
+                otomatis menggunakan{' '}
+                <strong className="text-teal-800">
+                  {normalizeNblMethod(draft.nblMethod) === 'borderline_group'
+                    ? 'Borderline Group Method (Rata-Rata Kelompok Borderline)'
+                    : 'Borderline Regression Method (Regresi Statistik — Standar Nasional OSCE)'}
+                </strong>
+                . Standar default ({draft.passingGrade}) hanya digunakan sebagai fallback bila data
+                borderline/regresi pada suatu stase belum mencukupi.
+              </p>
             </div>
           </div>
         </div>

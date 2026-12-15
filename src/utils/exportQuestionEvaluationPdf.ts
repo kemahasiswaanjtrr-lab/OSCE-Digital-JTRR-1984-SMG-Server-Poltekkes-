@@ -7,7 +7,9 @@ import {
   formatMultiExamDatesLabel,
   formatMultiSessionsFilenamePart,
   formatMultiSessionsLabel,
+  getNblMethodShortLabel,
   normalizeExamDatesList,
+  normalizeNblMethod,
   normalizeSessionsList,
 } from './osceHelpers';
 import {
@@ -104,6 +106,21 @@ export function exportQuestionEvaluationPdf(params: ExportQuestionEvaluationPdfP
     )
     .sort((a, b) => a.stationOrder - b.stationOrder || (a.updatedAt < b.updatedAt ? 1 : -1));
 
+  const activeNblMethod = normalizeNblMethod(rows[0]?.nblMethod ?? config.nblMethod);
+  const stationCutoffMap = new Map<string, number>();
+  for (const r of rows) {
+    if (typeof r.cutoffScore === 'number' && !stationCutoffMap.has(r.stationId)) {
+      stationCutoffMap.set(r.stationId, r.cutoffScore);
+    }
+  }
+  const totalNbl =
+    Math.round(
+      config.stations.reduce(
+        (sum, st) => sum + (stationCutoffMap.get(st.id) ?? config.passingGrade ?? 75),
+        0
+      ) * 100
+    ) / 100;
+
   // Header Banner
   doc.setFillColor(15, 118, 110); // teal-700
   doc.rect(marginX, 10, pageWidth - marginX * 2, 15, 'F');
@@ -118,7 +135,7 @@ export function exportQuestionEvaluationPdf(params: ExportQuestionEvaluationPdfP
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.1);
   doc.text(
-    `Tanggal: ${scopeDateText}  |  Sesi: ${scopeSessText}  |  Semua Stase Aktif  |  Passing Grade >= ${config.passingGrade}`,
+    `Tanggal: ${scopeDateText}  |  Sesi: ${scopeSessText}  |  Metode NBL: ${getNblMethodShortLabel(activeNblMethod)}  |  NBL Total (${config.stations.length} Stase): ${totalNbl.toFixed(2)}`,
     marginX + 4,
     21.8
   );
@@ -157,13 +174,14 @@ export function exportQuestionEvaluationPdf(params: ExportQuestionEvaluationPdfP
   const analysisHead = [
     'No',
     'Prodi & Stase',
+    'Cut-off\n(NBL)',
     'Kode / Paket & Judul Soal',
     'Penguji Bertugas',
     'Sesi',
     'Mhs Diuji',
     'Rata-Rata',
     'Max / Min',
-    'Kelulusan',
+    'Lulus NBL',
     'Tingkat Kesukaran',
     'Catatan',
   ];
@@ -173,10 +191,12 @@ export function exportQuestionEvaluationPdf(params: ExportQuestionEvaluationPdfP
       row.sessions.length > 0 ? row.sessions.map((s) => `Sesi ${s}`).join(', ') : scopeSessText;
     const examinersText =
       row.examinerNames.length > 0 ? row.examinerNames.join('\n') : '-';
+    const cutoff = row.cutoffScore ?? config.passingGrade;
 
     return [
       String(idx + 1),
       `${row.prodiName || config.shortName}\nStase ${row.stationOrder}: ${row.stationName}`,
+      cutoff.toFixed(2),
       `[${row.questionCode || row.variantLabel}]\n${row.examTitle || '-'}`,
       examinersText,
       sessionsText,
@@ -206,8 +226,8 @@ export function exportQuestionEvaluationPdf(params: ExportQuestionEvaluationPdfP
     theme: 'grid',
     styles: {
       font: 'helvetica',
-      fontSize: 7.4,
-      cellPadding: 2,
+      fontSize: 7.3,
+      cellPadding: 1.9,
       textColor: [15, 23, 42],
       lineColor: [203, 213, 225],
       lineWidth: 0.2,
@@ -219,26 +239,27 @@ export function exportQuestionEvaluationPdf(params: ExportQuestionEvaluationPdfP
       textColor: [15, 23, 42],
       fontStyle: 'bold',
       halign: 'center',
-      fontSize: 7.4,
+      fontSize: 7.3,
     },
     columnStyles: {
       0: { halign: 'center', cellWidth: 8 },
-      1: { cellWidth: 38 },
-      2: { cellWidth: 58 },
-      3: { cellWidth: 42 },
-      4: { halign: 'center', cellWidth: 18 },
-      5: { halign: 'center', cellWidth: 16 },
-      6: { halign: 'center', cellWidth: 17, fontStyle: 'bold' },
-      7: { halign: 'center', cellWidth: 20 },
+      1: { cellWidth: 34 },
+      2: { halign: 'center', cellWidth: 16, fontStyle: 'bold', textColor: [180, 83, 9] },
+      3: { cellWidth: 52 },
+      4: { cellWidth: 38 },
+      5: { halign: 'center', cellWidth: 17 },
+      6: { halign: 'center', cellWidth: 15 },
+      7: { halign: 'center', cellWidth: 16, fontStyle: 'bold' },
       8: { halign: 'center', cellWidth: 19 },
-      9: { halign: 'center', cellWidth: 24, fontStyle: 'bold' },
-      10: { halign: 'center', cellWidth: 13 },
+      9: { halign: 'center', cellWidth: 20 },
+      10: { halign: 'center', cellWidth: 25, fontStyle: 'bold' },
+      11: { halign: 'center', cellWidth: 13 },
     },
     didParseCell: (hookData) => {
       if (hookData.section !== 'body') return;
       const row = rows[hookData.row.index];
       if (!row) return;
-      if (hookData.column.index === 9) {
+      if (hookData.column.index === 10) {
         if (row.difficulty === 'MUDAH') {
           hookData.cell.styles.textColor = [5, 150, 105];
         } else if (row.difficulty === 'SEDANG') {

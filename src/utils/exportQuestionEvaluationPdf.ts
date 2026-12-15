@@ -1,7 +1,15 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { ProdiConfig, ProdiId } from '../types/osce';
-import { formatIndonesianDate, isValidIsoDate } from './osceHelpers';
+import {
+  formatIndonesianDate,
+  formatMultiExamDatesFilenamePart,
+  formatMultiExamDatesLabel,
+  formatMultiSessionsFilenamePart,
+  formatMultiSessionsLabel,
+  normalizeExamDatesList,
+  normalizeSessionsList,
+} from './osceHelpers';
 import {
   QuestionDifficultyCategory,
   QuestionEvaluationRow,
@@ -12,8 +20,10 @@ export interface ExportQuestionEvaluationPdfParams {
   prodiId: ProdiId;
   config: ProdiConfig;
   rows: QuestionEvaluationRow[];
-  examDateFilter: string;
+  examDateFilter?: string;
+  examDatesFilter?: string[];
   sessionFilter?: number;
+  sessionsFilter?: number[];
 }
 
 const sanitizePart = (raw: string): string =>
@@ -37,7 +47,8 @@ function formatPdfDifficulty(cat: QuestionDifficultyCategory): string {
 }
 
 export function exportQuestionEvaluationPdf(params: ExportQuestionEvaluationPdfParams): string {
-  const { prodiId, config, rows, examDateFilter, sessionFilter } = params;
+  const { prodiId, config, rows, examDateFilter, examDatesFilter, sessionFilter, sessionsFilter } =
+    params;
 
   const doc = new jsPDF({
     orientation: 'landscape',
@@ -49,11 +60,23 @@ export function exportQuestionEvaluationPdf(params: ExportQuestionEvaluationPdfP
   const pageHeight = doc.internal.pageSize.getHeight();
   const marginX = 12;
 
-  const scopeDateText = isValidIsoDate(examDateFilter)
-    ? formatIndonesianDate(examDateFilter)
-    : 'Semua Tanggal';
-  const scopeSessText =
-    sessionFilter && sessionFilter > 0 ? `Sesi ${sessionFilter}` : 'Semua Sesi';
+  const selectedDates = normalizeExamDatesList(
+    examDatesFilter && examDatesFilter.length > 0
+      ? examDatesFilter
+      : examDateFilter
+        ? [examDateFilter]
+        : []
+  );
+  const selectedSessions = normalizeSessionsList(
+    sessionsFilter && sessionsFilter.length > 0
+      ? sessionsFilter
+      : typeof sessionFilter === 'number' && sessionFilter >= 1
+        ? [sessionFilter]
+        : []
+  );
+
+  const scopeDateText = formatMultiExamDatesLabel(selectedDates, 5);
+  const scopeSessText = formatMultiSessionsLabel(selectedSessions);
 
   const printedAt = new Date().toLocaleString('id-ID', {
     day: '2-digit',
@@ -68,44 +91,45 @@ export function exportQuestionEvaluationPdf(params: ExportQuestionEvaluationPdfP
   const easyCount = rows.filter((r) => r.difficulty === 'MUDAH').length;
   const mediumCount = rows.filter((r) => r.difficulty === 'SEDANG').length;
   const hardCount = rows.filter((r) => r.difficulty === 'SUKAR').length;
-  const allFeedbacks: Array<QuestionFeedbackEntry & { rowExamTitle: string; rowProdiName: string; rowCode: string }> =
-    rows
-      .flatMap((r) =>
-        r.feedbacks.map((fb) => ({
-          ...fb,
-          rowExamTitle: fb.questionTitle || r.examTitle,
-          rowProdiName: fb.prodiName || r.prodiName || config.name,
-          rowCode: fb.questionCode || fb.variantLabel || r.questionCode,
-        }))
-      )
-      .sort((a, b) => a.stationOrder - b.stationOrder || (a.updatedAt < b.updatedAt ? 1 : -1));
+  const allFeedbacks: Array<
+    QuestionFeedbackEntry & { rowExamTitle: string; rowProdiName: string; rowCode: string }
+  > = rows
+    .flatMap((r) =>
+      r.feedbacks.map((fb) => ({
+        ...fb,
+        rowExamTitle: fb.questionTitle || r.examTitle,
+        rowProdiName: fb.prodiName || r.prodiName || config.name,
+        rowCode: fb.questionCode || fb.variantLabel || r.questionCode,
+      }))
+    )
+    .sort((a, b) => a.stationOrder - b.stationOrder || (a.updatedAt < b.updatedAt ? 1 : -1));
 
   // Header Banner
   doc.setFillColor(15, 118, 110); // teal-700
-  doc.rect(marginX, 10, pageWidth - marginX * 2, 14, 'F');
+  doc.rect(marginX, 10, pageWidth - marginX * 2, 15, 'F');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
+  doc.setFontSize(11.5);
   doc.setTextColor(255, 255, 255);
   doc.text(
-    `LAPORAN HASIL EVALUASI SOAL OSCE — TANGGAL ${scopeDateText.toUpperCase()}`,
+    `LAPORAN HASIL EVALUASI SOAL OSCE — ${config.shortName.toUpperCase()}`,
     marginX + 4,
-    16.5
+    16.2
   );
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.3);
+  doc.setFontSize(8.1);
   doc.text(
-    `${config.name}  |  Tanggal Ujian: ${scopeDateText} (${scopeSessText})  |  Passing Grade >= ${config.passingGrade}  |  Khusus Soal yang Digunakan pada Tanggal Terpilih`,
+    `Tanggal: ${scopeDateText}  |  Sesi: ${scopeSessText}  |  Semua Stase Aktif  |  Passing Grade >= ${config.passingGrade}`,
     marginX + 4,
-    21.5
+    21.8
   );
 
   // Metadata Row
   doc.setTextColor(30, 41, 59);
-  doc.setFontSize(8.2);
+  doc.setFontSize(8.1);
   doc.setFont('helvetica', 'bold');
-  doc.text(`Program Studi: ${config.name}   |   Tanggal Ujian: ${scopeDateText}`, marginX, 29);
+  doc.text(`Program Studi: ${config.name}   |   Sesi: ${scopeSessText}`, marginX, 29.8);
   doc.setFont('helvetica', 'normal');
-  doc.text(`Dicetak: ${printedAt}`, pageWidth - marginX, 29, { align: 'right' });
+  doc.text(`Dicetak: ${printedAt}`, pageWidth - marginX, 29.8, { align: 'right' });
 
   // KPI Summary Strip
   doc.setFillColor(248, 250, 252);
@@ -356,11 +380,9 @@ export function exportQuestionEvaluationPdf(params: ExportQuestionEvaluationPdfP
     });
   }
 
-  const datePart = isValidIsoDate(examDateFilter)
-    ? sanitizePart(examDateFilter)
-    : new Date().toISOString().slice(0, 10);
+  const datePart = sanitizePart(formatMultiExamDatesFilenamePart(selectedDates));
   const prodiPart = prodiId === 'trp' ? 'TRP' : 'Radiologi';
-  const sessPart = sessionFilter && sessionFilter > 0 ? `_Sesi${sessionFilter}` : '';
+  const sessPart = formatMultiSessionsFilenamePart(selectedSessions);
 
   const filename = `Laporan_Evaluasi_Soal_OSCE_${datePart}_${prodiPart}${sessPart}.pdf`;
   doc.save(filename);

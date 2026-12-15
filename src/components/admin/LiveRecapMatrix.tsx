@@ -4,13 +4,17 @@ import {
   ArrowRight,
   Bell,
   Calendar,
+  Check,
   CheckCircle2,
   ClipboardCheck,
   Clock,
   Download,
   FileSpreadsheet,
   FileText,
+  Layers,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   UserMinus,
@@ -29,10 +33,17 @@ import {
   compareGroupsChronologically,
   evaluateStudentGraduation,
   formatIndonesianDate,
+  formatMultiExamDatesFilenamePart,
+  formatMultiExamDatesLabel,
+  formatMultiSessionsFilenamePart,
+  formatMultiSessionsLabel,
   getAttendanceShortLabel,
   getItemExamDate,
+  getItemSessionNumber,
   isValidIsoDate,
-  matchesExamSchedule,
+  matchesMultiExamSchedule,
+  normalizeExamDatesList,
+  normalizeSessionsList,
   sortGroupsChronologically,
 } from '../../utils/osceHelpers';
 import { exportRecapPdfByGroup } from '../../utils/exportRecapPdf';
@@ -74,8 +85,11 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
   onRefreshState,
   onOpenEvaluationReport,
 }) => {
-  const [localExamDate, setLocalExamDate] = useState('');
-  const [localSession, setLocalSession] = useState<number>(0);
+  const [selectedExamDates, setSelectedExamDates] = useState<string[]>([]);
+  const [customExamDates, setCustomExamDates] = useState<string[]>([]);
+  const [customDateInput, setCustomDateInput] = useState('');
+  const [selectedSessions, setSelectedSessions] = useState<number[]>([]); // [] = Semua Sesi
+  const [hasExplicitlyResetDates, setHasExplicitlyResetDates] = useState(false);
   const [groupId, setGroupId] = useState('ALL');
   const [search, setSearch] = useState('');
   const [downloadingFormat, setDownloadingFormat] = useState<'xlsx' | 'csv' | null>(null);
@@ -101,7 +115,7 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
 
   const config = configs[prodiId];
 
-  // Collect all distinct recorded exam dates for quick date picker chips
+  // Collect all distinct recorded exam dates for multi-select checkboxes/chips
   const availableExamDates = useMemo(() => {
     const set = new Set<string>();
     if (isValidIsoDate(config.activeExamDate)) set.add(String(config.activeExamDate).trim());
@@ -120,19 +134,51 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
       if (sc.prodiId !== prodiId) continue;
       if (isValidIsoDate(sc.examDate)) set.add(String(sc.examDate).trim());
     }
+    for (const cd of customExamDates) {
+      if (isValidIsoDate(cd)) set.add(cd);
+    }
     return Array.from(set).sort((a, b) => (a < b ? 1 : -1));
-  }, [config.activeExamDate, config.examDate, groups, students, scores, prodiId]);
+  }, [config.activeExamDate, config.examDate, groups, students, scores, prodiId, customExamDates]);
 
-  // Sync default exam date when switching prodi or when controlled schedule changes
+  // Sessions that have recorded groups/students/scores on selected dates (for highlighting)
+  const recordedSessionsOnSelectedDates = useMemo(() => {
+    const set = new Set<number>();
+    const dateSet = new Set(selectedExamDates);
+    if (dateSet.size === 0) return set;
+    for (const g of groups) {
+      if (g.prodiId !== prodiId) continue;
+      const d = getItemExamDate(g, '');
+      if (dateSet.has(d)) set.add(getItemSessionNumber(g, 1));
+    }
+    for (const s of students) {
+      if (s.prodiId !== prodiId) continue;
+      const d = getItemExamDate(s, '');
+      if (dateSet.has(d)) set.add(getItemSessionNumber(s, 1));
+    }
+    for (const sc of scores) {
+      if (sc.prodiId !== prodiId) continue;
+      if (isValidIsoDate(sc.examDate) && dateSet.has(String(sc.examDate).trim())) {
+        if (typeof sc.sessionNumber === 'number' && sc.sessionNumber >= 1) {
+          set.add(sc.sessionNumber);
+        }
+      }
+    }
+    return set;
+  }, [groups, students, scores, prodiId, selectedExamDates]);
+
+  // Sync default exam date & session when switching prodi or when controlled schedule changes
   useEffect(() => {
     const preferredDate =
       (isValidIsoDate(controlledExamDate) ? String(controlledExamDate).trim() : '') ||
       (isValidIsoDate(config.activeExamDate) ? String(config.activeExamDate).trim() : '') ||
       availableExamDates[0] ||
       '';
-    setLocalExamDate(preferredDate);
-    setLocalSession(
-      isScheduleControlled && typeof controlledSession === 'number' ? controlledSession : 0
+    setSelectedExamDates(preferredDate ? [preferredDate] : []);
+    setHasExplicitlyResetDates(false);
+    setSelectedSessions(
+      isScheduleControlled && typeof controlledSession === 'number' && controlledSession > 0
+        ? [controlledSession]
+        : []
     );
     setGroupId('ALL');
     setCloudScoresOverride(null);
@@ -142,40 +188,102 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prodiId, controlledExamDate, controlledSession, isScheduleControlled]);
 
-  // Auto-populate if localExamDate is empty and dates appear after initial load
+  // Auto-populate default date if none selected yet (unless user clicked Reset)
   useEffect(() => {
-    if (!localExamDate && availableExamDates.length > 0) {
-      setLocalExamDate(availableExamDates[0]);
+    if (!hasExplicitlyResetDates && selectedExamDates.length === 0 && availableExamDates.length > 0) {
+      setSelectedExamDates([availableExamDates[0]]);
     }
-  }, [localExamDate, availableExamDates]);
+  }, [hasExplicitlyResetDates, selectedExamDates.length, availableExamDates]);
 
-  const effectiveExamDate = localExamDate;
-  const effectiveSession = localSession;
+  const normalizedSelectedDates = useMemo(
+    () => normalizeExamDatesList(selectedExamDates),
+    [selectedExamDates]
+  );
+  const normalizedSelectedSessions = useMemo(
+    () => normalizeSessionsList(selectedSessions),
+    [selectedSessions]
+  );
+  const hasSelectedExamDate = normalizedSelectedDates.length > 0;
+
+  const selectedDatesKey = normalizedSelectedDates.join(',');
+  const selectedSessionsKey = normalizedSelectedSessions.join(',');
 
   useEffect(() => {
     setGroupId('ALL');
-  }, [effectiveExamDate, effectiveSession]);
+  }, [selectedDatesKey, selectedSessionsKey]);
+
+  const toggleExamDate = (iso: string) => {
+    if (!isValidIsoDate(iso)) return;
+    setHasExplicitlyResetDates(false);
+    setSelectedExamDates((prev) =>
+      prev.includes(iso) ? prev.filter((d) => d !== iso) : normalizeExamDatesList([...prev, iso])
+    );
+  };
+
+  const handleSelectAllDates = () => {
+    setHasExplicitlyResetDates(false);
+    setSelectedExamDates(normalizeExamDatesList(availableExamDates));
+  };
+
+  const handleResetDates = () => {
+    setHasExplicitlyResetDates(true);
+    setSelectedExamDates([]);
+  };
+
+  const handleAddCustomDate = () => {
+    const clean = customDateInput.trim();
+    if (!isValidIsoDate(clean)) return;
+    setCustomExamDates((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    setHasExplicitlyResetDates(false);
+    setSelectedExamDates((prev) => normalizeExamDatesList([...prev, clean]));
+    setCustomDateInput('');
+  };
+
+  const toggleSessionNumber = (num: number) => {
+    setSelectedSessions((prev) =>
+      prev.includes(num) ? prev.filter((s) => s !== num) : normalizeSessionsList([...prev, num])
+    );
+  };
+
+  const handleSelectAllSessions = () => {
+    setSelectedSessions([]);
+  };
 
   const prodiGroups = useMemo(() => {
+    if (!hasSelectedExamDate) return [];
     const fallbackDate = isValidIsoDate(config.examDate) ? config.examDate! : '';
     return sortGroupsChronologically(
       groups
         .filter((g) => g.prodiId === prodiId)
-        .filter((g) => matchesExamSchedule(g, effectiveExamDate, effectiveSession)),
+        .filter((g) =>
+          matchesMultiExamSchedule(g, normalizedSelectedDates, normalizedSelectedSessions)
+        ),
       fallbackDate
     );
-  }, [groups, prodiId, effectiveExamDate, effectiveSession, config.examDate]);
+  }, [
+    groups,
+    prodiId,
+    hasSelectedExamDate,
+    normalizedSelectedDates,
+    normalizedSelectedSessions,
+    config.examDate,
+  ]);
+
+  const selectedDatesLabel = useMemo(
+    () =>
+      hasSelectedExamDate ? formatMultiExamDatesLabel(normalizedSelectedDates, 4) : 'Belum dipilih',
+    [hasSelectedExamDate, normalizedSelectedDates]
+  );
+
+  const selectedSessionsLabel = useMemo(
+    () => formatMultiSessionsLabel(normalizedSelectedSessions),
+    [normalizedSelectedSessions]
+  );
 
   const scheduleLabel = useMemo(() => {
-    const parts: string[] = [];
-    if (isValidIsoDate(effectiveExamDate)) {
-      parts.push(formatIndonesianDate(effectiveExamDate));
-    }
-    if (effectiveSession > 0) {
-      parts.push(`Sesi ${effectiveSession}`);
-    }
-    return parts.length > 0 ? parts.join(' - ') : 'ALL';
-  }, [effectiveExamDate, effectiveSession]);
+    if (!hasSelectedExamDate) return 'Belum Dipilih';
+    return `${selectedDatesLabel} · ${selectedSessionsLabel}`;
+  }, [hasSelectedExamDate, selectedDatesLabel, selectedSessionsLabel]);
 
   const groupMap = useMemo(() => {
     const m = new Map<string, Group>();
@@ -183,13 +291,20 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
     return m;
   }, [groups]);
 
-  const scheduleStudents = useMemo(
-    () =>
-      students
-        .filter((s) => s.prodiId === prodiId)
-        .filter((s) => matchesExamSchedule(s, effectiveExamDate, effectiveSession)),
-    [students, prodiId, effectiveExamDate, effectiveSession]
-  );
+  const studentMap = useMemo(() => {
+    const m = new Map<string, Student>();
+    for (const s of students) m.set(s.id, s);
+    return m;
+  }, [students]);
+
+  const scheduleStudents = useMemo(() => {
+    if (!hasSelectedExamDate) return [];
+    return students
+      .filter((s) => s.prodiId === prodiId)
+      .filter((s) =>
+        matchesMultiExamSchedule(s, normalizedSelectedDates, normalizedSelectedSessions)
+      );
+  }, [students, prodiId, hasSelectedExamDate, normalizedSelectedDates, normalizedSelectedSessions]);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -210,7 +325,9 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
         } else if (!grpA && grpB) {
           return 1;
         }
-        return a.orderInGroup - b.orderInGroup || a.nim.localeCompare(b.nim, 'id', { numeric: true });
+        return (
+          a.orderInGroup - b.orderInGroup || a.nim.localeCompare(b.nim, 'id', { numeric: true })
+        );
       });
   }, [scheduleStudents, groupId, search, groupMap, config.examDate]);
 
@@ -233,18 +350,67 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
     return Array.from(byKey.values());
   }, [scores, cloudScoresOverride]);
 
+  const scheduleStudentIdSet = useMemo(
+    () => new Set(scheduleStudents.map((s) => s.id)),
+    [scheduleStudents]
+  );
+
+  // Strictly match scores to checked dates & sessions so preview & exports are 100% consistent
+  const scheduleFilteredScores = useMemo(() => {
+    if (!hasSelectedExamDate) return [];
+    const dateSet = new Set(normalizedSelectedDates);
+    const sessionSet = new Set(normalizedSelectedSessions);
+    return effectiveScores.filter((sc) => {
+      if (sc.prodiId !== prodiId) return false;
+      const stu = studentMap.get(sc.studentId);
+      const grp = groupMap.get(sc.groupId);
+      const scDate =
+        (isValidIsoDate(sc.examDate) ? String(sc.examDate).trim() : '') ||
+        (stu ? getItemExamDate(stu, '') : '') ||
+        (grp ? getItemExamDate(grp, '') : '');
+      const dateMatch = scDate ? dateSet.has(scDate) : scheduleStudentIdSet.has(sc.studentId);
+      if (!dateMatch) return false;
+      if (sessionSet.size > 0) {
+        const scSession =
+          typeof sc.sessionNumber === 'number' && sc.sessionNumber >= 1
+            ? sc.sessionNumber
+            : stu
+              ? getItemSessionNumber(stu, grp ? getItemSessionNumber(grp, 1) : 1)
+              : grp
+                ? getItemSessionNumber(grp, 1)
+                : 1;
+        if (!sessionSet.has(scSession)) return false;
+      }
+      return true;
+    });
+  }, [
+    effectiveScores,
+    prodiId,
+    hasSelectedExamDate,
+    normalizedSelectedDates,
+    normalizedSelectedSessions,
+    studentMap,
+    groupMap,
+    scheduleStudentIdSet,
+  ]);
+
   const recaps = useMemo(() => {
     return filteredStudents.map((s) =>
-      evaluateStudentGraduation(s, groupMap.get(s.groupId)?.name || '-', config, effectiveScores)
+      evaluateStudentGraduation(
+        s,
+        groupMap.get(s.groupId)?.name || '-',
+        config,
+        scheduleFilteredScores
+      )
     );
-  }, [filteredStudents, groupMap, config, effectiveScores]);
+  }, [filteredStudents, groupMap, config, scheduleFilteredScores]);
 
   const selectedGroupLabel = useMemo(() => {
     if (groupId !== 'ALL') {
       const g = groupMap.get(groupId);
       return g ? `${g.name} (${g.daySession})` : 'Kelompok Terpilih';
     }
-    return scheduleLabel === 'ALL' ? 'Semua Kelompok' : `Semua Kelompok · ${scheduleLabel}`;
+    return `Semua Kelompok · ${scheduleLabel}`;
   }, [groupId, groupMap, scheduleLabel]);
 
   const summary = useMemo(() => {
@@ -256,29 +422,22 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
     return { total, kompeten, tidakKompeten, tidakHadir, proses };
   }, [recaps]);
 
-  const scheduleStudentIdSet = useMemo(
-    () => new Set(scheduleStudents.map((s) => s.id)),
-    [scheduleStudents]
-  );
-
-  const hasScheduleFilter =
-    isValidIsoDate(effectiveExamDate) ||
-    (typeof effectiveSession === 'number' && effectiveSession > 0);
-
   const prodiNotifications = useMemo(
     () =>
-      notifications
-        .filter((n) => n.prodiId === prodiId)
-        .filter((n) => (!hasScheduleFilter ? true : scheduleStudentIdSet.has(n.studentId)))
-        .slice(0, 20),
-    [notifications, prodiId, hasScheduleFilter, scheduleStudentIdSet]
+      !hasSelectedExamDate
+        ? []
+        : notifications
+            .filter((n) => n.prodiId === prodiId)
+            .filter((n) => scheduleStudentIdSet.has(n.studentId))
+            .slice(0, 20),
+    [notifications, prodiId, hasSelectedExamDate, scheduleStudentIdSet]
   );
 
   const questionFeedbacks = useMemo(() => {
     const stationMap = new Map(config.stations.map((s) => [s.id, s]));
-    return effectiveScores
+    return scheduleFilteredScores
       .filter((sc) => sc.prodiId === prodiId && sc.questionFeedback && sc.questionFeedback.trim())
-      .filter((sc) => (!hasScheduleFilter ? true : scheduleStudentIdSet.has(sc.studentId)))
+      .filter((sc) => scheduleStudentIdSet.has(sc.studentId))
       .map((sc) => {
         const st = stationMap.get(sc.stationId);
         return {
@@ -291,15 +450,20 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
       })
       .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
       .slice(0, 20);
-  }, [effectiveScores, prodiId, config.stations, hasScheduleFilter, scheduleStudentIdSet]);
+  }, [scheduleFilteredScores, prodiId, config.stations, scheduleStudentIdSet]);
 
-  const hasSelectedExamDate = isValidIsoDate(effectiveExamDate);
+  const filenamePreview = useMemo(() => {
+    const datePart = formatMultiExamDatesFilenamePart(normalizedSelectedDates);
+    const prodiPart = prodiId === 'trp' ? 'TRP' : 'Radiologi';
+    const sessPart = formatMultiSessionsFilenamePart(normalizedSelectedSessions);
+    return `Laporan_Nilai_OSCE_${datePart}_${prodiPart}${sessPart}`;
+  }, [normalizedSelectedDates, normalizedSelectedSessions, prodiId]);
 
   const handleDownloadRecap = async (format: 'xlsx' | 'csv') => {
     if (!hasSelectedExamDate) {
       setActionBanner({
         type: 'err',
-        text: 'Pilih Tanggal Ujian terlebih dahulu sebelum mengunduh Laporan Nilai Mahasiswa.',
+        text: 'Centang minimal 1 Tanggal Ujian terlebih dahulu sebelum mengunduh Laporan Nilai Mahasiswa.',
       });
       return;
     }
@@ -310,11 +474,17 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
         prodiId,
         daySession: 'ALL',
         groupId,
-        examDate: effectiveExamDate,
+        examDates: normalizedSelectedDates.join(','),
         format,
       });
-      if (effectiveSession > 0) {
-        params.set('session', String(effectiveSession));
+      if (normalizedSelectedDates.length === 1) {
+        params.set('examDate', normalizedSelectedDates[0]);
+      }
+      if (normalizedSelectedSessions.length > 0) {
+        params.set('sessions', normalizedSelectedSessions.join(','));
+        if (normalizedSelectedSessions.length === 1) {
+          params.set('session', String(normalizedSelectedSessions[0]));
+        }
       }
       const res = await fetch(`/api/admin/export/recap?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -329,9 +499,7 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
       const blob = await res.blob();
       const cd = res.headers.get('Content-Disposition') || '';
       const matchedName = cd.match(/filename="?([^";]+)"?/i)?.[1];
-      const prodiPart = prodiId === 'trp' ? 'TRP' : 'Radiologi';
-      const sessPart = effectiveSession > 0 ? `_Sesi${effectiveSession}` : '';
-      const fallbackName = `Laporan_Nilai_OSCE_${effectiveExamDate}_${prodiPart}${sessPart}.${format}`;
+      const fallbackName = `${filenamePreview}.${format}`;
       const downloadName = matchedName || fallbackName;
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -341,7 +509,7 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
       URL.revokeObjectURL(url);
       setActionBanner({
         type: 'ok',
-        text: `Berhasil mengunduh ${downloadName} (Tanggal Ujian: ${formatIndonesianDate(effectiveExamDate)}).`,
+        text: `Berhasil mengunduh ${downloadName} (${selectedDatesLabel} · ${selectedSessionsLabel} · Semua ${config.stations.length} Stase).`,
       });
     } finally {
       setDownloadingFormat(null);
@@ -352,7 +520,7 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
     if (!hasSelectedExamDate) {
       setActionBanner({
         type: 'err',
-        text: 'Pilih Tanggal Ujian terlebih dahulu sebelum mengunduh Laporan Nilai Mahasiswa (PDF).',
+        text: 'Centang minimal 1 Tanggal Ujian terlebih dahulu sebelum mengunduh Laporan Nilai Mahasiswa (PDF).',
       });
       return;
     }
@@ -366,12 +534,16 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
         groups: prodiGroups,
         selectedGroupId: groupId,
         daySessionLabel: scheduleLabel,
-        examDateFilter: effectiveExamDate,
-        sessionFilter: effectiveSession,
+        examDateFilter:
+          normalizedSelectedDates.length === 1 ? normalizedSelectedDates[0] : undefined,
+        examDatesFilter: normalizedSelectedDates,
+        sessionFilter:
+          normalizedSelectedSessions.length === 1 ? normalizedSelectedSessions[0] : 0,
+        sessionsFilter: normalizedSelectedSessions,
       });
       setActionBanner({
         type: 'ok',
-        text: `Berhasil mengunduh ${fileName} (Tanggal Ujian: ${formatIndonesianDate(effectiveExamDate)}).`,
+        text: `Berhasil mengunduh ${fileName} (${selectedDatesLabel} · ${selectedSessionsLabel} · Semua ${config.stations.length} Stase).`,
       });
     } finally {
       setExportingPdf(false);
@@ -385,8 +557,9 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
       const [cloudRes] = await Promise.all([
         fetchFilteredScoresOnceFromPocketBase({
           prodiId,
-          examDate: isValidIsoDate(effectiveExamDate) ? effectiveExamDate : undefined,
-          sessionNumber: effectiveSession > 0 ? effectiveSession : undefined,
+          examDate: normalizedSelectedDates.length === 1 ? normalizedSelectedDates[0] : undefined,
+          sessionNumber:
+            normalizedSelectedSessions.length === 1 ? normalizedSelectedSessions[0] : undefined,
           preferCache: false,
         }),
         onRefreshState ? onRefreshState().catch(() => {}) : Promise.resolve(),
@@ -412,8 +585,11 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
   );
 
   const visibleScores = useMemo(
-    () => effectiveScores.filter((sc) => sc.prodiId === prodiId && filteredStudentIdSet.has(sc.studentId)),
-    [effectiveScores, prodiId, filteredStudentIdSet]
+    () =>
+      scheduleFilteredScores.filter(
+        (sc) => sc.prodiId === prodiId && filteredStudentIdSet.has(sc.studentId)
+      ),
+    [scheduleFilteredScores, prodiId, filteredStudentIdSet]
   );
 
   const toggleSelectStudent = (studentId: string) => {
@@ -538,8 +714,15 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
       students: deleteDialog.targetStudents.length > 0 ? deleteDialog.targetStudents : filteredStudents,
       groups: prodiGroups.length > 0 ? prodiGroups : groups.filter((g) => g.prodiId === prodiId),
       scores: deleteDialog.targetScores,
-      examDateLabel: isValidIsoDate(effectiveExamDate) ? effectiveExamDate : 'ALL',
-      sessionLabel: effectiveSession > 0 ? effectiveSession : 'ALL',
+      examDateLabel: hasSelectedExamDate
+        ? formatMultiExamDatesFilenamePart(normalizedSelectedDates)
+        : 'ALL',
+      sessionLabel:
+        normalizedSelectedSessions.length === 1
+          ? normalizedSelectedSessions[0]
+          : normalizedSelectedSessions.length > 1
+            ? normalizedSelectedSessions.map((s) => `S${s}`).join('-')
+            : 'ALL',
       scopeTag: deleteDialog.scopeTag,
     });
   };
@@ -726,60 +909,197 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
           </div>
         </div>
 
-        {/* Mandatory Exam Date Picker Banner */}
+        {/* Multi-Select Exam Dates & Multi-Select Sessions Filter Panel */}
         <div
-          className={`rounded-xl border p-3.5 space-y-2.5 ${
+          className={`rounded-xl border p-4 space-y-4 ${
             hasSelectedExamDate
               ? 'bg-teal-50/70 border-teal-200'
               : 'bg-amber-50 border-amber-300'
           }`}
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-bold text-slate-800">
               <Calendar className="w-4 h-4 text-teal-700 shrink-0" />
-              <span>
-                Filter Tanggal Ujian Laporan Nilai (Wajib Pilih Tanggal Sebelum Mengunduh):
+              <span>Filter Tanggal &amp; Sesi Laporan Nilai (Multi-Select)</span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-teal-200 text-[11px] font-semibold text-teal-800">
+                <Layers className="w-3 h-3" />
+                Otomatis Semua Stase Aktif ({config.stations.length} Stase)
               </span>
             </div>
             {hasSelectedExamDate ? (
               <span className="text-xs font-semibold text-teal-900">
-                Terpilih: {formatIndonesianDate(effectiveExamDate)} · File:{' '}
+                File:{' '}
                 <code className="font-mono text-[11px] bg-white px-1.5 py-0.5 rounded border border-teal-200">
-                  Laporan_Nilai_OSCE_{effectiveExamDate}_...
+                  {filenamePreview}.pdf / .xlsx / .csv
                 </code>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-800">
                 <AlertCircle className="w-3.5 h-3.5" />
-                Pilih tanggal ujian terlebih dahulu untuk mengaktifkan tombol unduh PDF / Excel / CSV
+                Centang minimal 1 tanggal ujian untuk menampilkan data &amp; mengaktifkan tombol unduh
               </span>
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="flex items-center gap-1.5">
-              <input
-                type="date"
-                value={localExamDate}
-                onChange={(e) => setLocalExamDate(e.target.value)}
-                aria-label="Pilih Tanggal Ujian Laporan Nilai"
-                className="flex-1 min-h-10 px-3 py-2 rounded-lg border border-teal-300 bg-white text-sm font-mono-tabular font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
-              />
+          {/* 1. Multi-Select Tanggal Ujian */}
+          <div className="bg-white/90 border border-slate-200 rounded-lg p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-800">
+                1. Tanggal Ujian ({normalizedSelectedDates.length} dipilih):{' '}
+                <span className="font-semibold text-teal-800">{selectedDatesLabel}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={availableExamDates.length === 0}
+                  onClick={handleSelectAllDates}
+                  className="px-2.5 py-1 rounded-md text-xs font-semibold bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 disabled:opacity-40 cursor-pointer"
+                >
+                  Pilih Semua Tanggal ({availableExamDates.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={normalizedSelectedDates.length === 0}
+                  onClick={handleResetDates}
+                  className="px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              </div>
             </div>
 
-            <select
-              value={localSession}
-              onChange={(e) => setLocalSession(Number(e.target.value))}
-              className="min-h-10 px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium"
-            >
-              <option value={0}>Semua Sesi (1–10)</option>
-              {EXAM_SESSION_NUMBERS.map((num) => (
-                <option key={num} value={num}>
-                  Sesi {num}
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-wrap items-center gap-2">
+              {availableExamDates.length === 0 ? (
+                <span className="text-xs text-slate-500">
+                  Belum ada tanggal ujian tercatat. Tambahkan tanggal secara manual di bawah.
+                </span>
+              ) : (
+                availableExamDates.map((iso) => {
+                  const checked = normalizedSelectedDates.includes(iso);
+                  return (
+                    <label
+                      key={iso}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer select-none ${
+                        checked
+                          ? 'bg-teal-700 text-white border-teal-700 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:border-teal-500'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleExamDate(iso)}
+                        className="sr-only"
+                      />
+                      <span
+                        className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+                          checked
+                            ? 'bg-white text-teal-700 border-white'
+                            : 'bg-white border-slate-400'
+                        }`}
+                      >
+                        {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                      </span>
+                      <span>{formatIndonesianDate(iso)}</span>
+                    </label>
+                  );
+                })
+              )}
 
+              <div className="inline-flex items-center gap-1 ml-auto">
+                <input
+                  type="date"
+                  value={customDateInput}
+                  onChange={(e) => setCustomDateInput(e.target.value)}
+                  aria-label="Tambah tanggal ujian lain"
+                  className="h-8 px-2 rounded-md border border-slate-300 bg-white text-xs font-mono-tabular text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+                <button
+                  type="button"
+                  disabled={!isValidIsoDate(customDateInput)}
+                  onClick={handleAddCustomDate}
+                  className="h-8 px-2.5 rounded-md bg-slate-800 hover:bg-slate-900 disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Tambah</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 2. Multi-Select Sesi Ujian */}
+          <div className="bg-white/90 border border-slate-200 rounded-lg p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-800">
+                2. Sesi Ujian:{' '}
+                <span className="font-semibold text-teal-800">{selectedSessionsLabel}</span>
+              </div>
+              {normalizedSelectedSessions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSelectAllSessions}
+                  className="px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 cursor-pointer"
+                >
+                  Tampilkan Semua Sesi
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleSelectAllSessions}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                  normalizedSelectedSessions.length === 0
+                    ? 'bg-teal-700 text-white border-teal-700 shadow-xs'
+                    : 'bg-white text-slate-700 border-slate-300 hover:border-teal-500'
+                }`}
+              >
+                {normalizedSelectedSessions.length === 0 && (
+                  <Check className="w-3 h-3 stroke-[3]" />
+                )}
+                <span>Semua Sesi</span>
+              </button>
+
+              {EXAM_SESSION_NUMBERS.map((num) => {
+                const checked = normalizedSelectedSessions.includes(num);
+                const hasData = recordedSessionsOnSelectedDates.has(num);
+                return (
+                  <label
+                    key={num}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer select-none ${
+                      checked
+                        ? 'bg-teal-700 text-white border-teal-700 shadow-xs'
+                        : hasData
+                          ? 'bg-teal-50/70 text-teal-900 border-teal-300 hover:border-teal-500'
+                          : 'bg-white text-slate-600 border-slate-300 hover:border-teal-500'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleSessionNumber(num)}
+                      className="sr-only"
+                    />
+                    <span
+                      className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+                        checked
+                          ? 'bg-white text-teal-700 border-white'
+                          : 'bg-white border-slate-400'
+                      }`}
+                    >
+                      {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                    </span>
+                    <span>Sesi {num}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3. Kelompok & Pencarian Peserta (Tanpa Dropdown Stase — Otomatis Semua Stase) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <select
               value={groupId}
               onChange={(e) => setGroupId(e.target.value)}
@@ -804,31 +1124,6 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
               />
             </div>
           </div>
-
-          {availableExamDates.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              <span className="text-[11px] font-semibold text-slate-600">
-                Tanggal ujian tercatat:
-              </span>
-              {availableExamDates.slice(0, 8).map((iso) => {
-                const active = effectiveExamDate === iso;
-                return (
-                  <button
-                    key={iso}
-                    type="button"
-                    onClick={() => setLocalExamDate(iso)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-teal-700 text-white border-teal-700'
-                        : 'bg-white text-slate-700 border-slate-300 hover:border-teal-500'
-                    }`}
-                  >
-                    {formatIndonesianDate(iso)}
-                  </button>
-                );
-              })}
-            </div>
-          )}
         </div>
 
         {actionBanner && (
@@ -887,7 +1182,7 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
       {/* Dashboard Ringkasan Nilai (Grafik Distribusi Skor Tervalidasi Per Stase) */}
       <ScoreSummaryDashboard
         config={config}
-        scores={effectiveScores}
+        scores={scheduleFilteredScores}
         filteredStudents={filteredStudents}
         selectedGroupLabel={selectedGroupLabel}
       />
@@ -896,7 +1191,9 @@ export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         {recaps.length === 0 ? (
           <div className="py-12 text-center text-sm text-slate-500">
-            Belum ada data peserta untuk filter yang dipilih.
+            {hasSelectedExamDate
+              ? `Belum ada data peserta untuk filter ${selectedDatesLabel} (${selectedSessionsLabel}).`
+              : 'Silakan centang minimal satu Tanggal Ujian di atas untuk menampilkan rekap nilai mahasiswa.'}
           </div>
         ) : (
           <div className="overflow-x-auto">

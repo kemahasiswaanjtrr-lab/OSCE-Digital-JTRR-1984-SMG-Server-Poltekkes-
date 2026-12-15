@@ -1913,3 +1913,102 @@ export function resolveExaminerAssignedSlots(params: {
   };
 }
 
+export function normalizeExamDatesList(dates?: Array<string | null | undefined> | string): string[] {
+  const rawList = Array.isArray(dates)
+    ? dates
+    : typeof dates === 'string'
+      ? dates.split(',')
+      : [];
+  const valid = new Set<string>();
+  for (const item of rawList) {
+    const clean = String(item || '').trim();
+    if (isValidIsoDate(clean)) {
+      valid.add(clean);
+    }
+  }
+  return Array.from(valid).sort((a, b) => a.localeCompare(b));
+}
+
+export function normalizeSessionsList(
+  sessions?: Array<number | string | null | undefined> | string | number
+): number[] {
+  const rawList = Array.isArray(sessions)
+    ? sessions
+    : typeof sessions === 'number'
+      ? [sessions]
+      : typeof sessions === 'string'
+        ? sessions.split(',')
+        : [];
+  const valid = new Set<number>();
+  for (const item of rawList) {
+    const n = Number(String(item ?? '').trim());
+    if (Number.isInteger(n) && n >= 1 && n <= 10) {
+      valid.add(n);
+    }
+  }
+  return Array.from(valid).sort((a, b) => a - b);
+}
+
+export function matchesMultiExamSchedule(
+  item: { examDate?: string | null; sessionNumber?: number | string | null; daySession?: string | null },
+  selectedDates: string[],
+  selectedSessions: number[],
+  fallbackDate: string = '',
+  fallbackSession: number = 1
+): boolean {
+  const normalizedDates = normalizeExamDatesList(selectedDates);
+  const normalizedSessions = normalizeSessionsList(selectedSessions);
+
+  if (normalizedDates.length > 0) {
+    const itemDate = getItemExamDate(item, fallbackDate);
+    if (!itemDate || !normalizedDates.includes(itemDate)) {
+      return false;
+    }
+  }
+
+  if (normalizedSessions.length > 0) {
+    const itemSession = getItemSessionNumber(item, fallbackSession);
+    if (!normalizedSessions.includes(itemSession)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+export function formatMultiExamDatesLabel(dates: string[], maxInline: number = 4): string {
+  const sorted = normalizeExamDatesList(dates);
+  if (sorted.length === 0) return 'Semua Tanggal';
+  if (sorted.length === 1) return formatIndonesianDate(sorted[0]);
+  if (sorted.length <= maxInline) {
+    return sorted.map((d) => formatIndonesianDate(d)).join(', ');
+  }
+  const head = sorted
+    .slice(0, maxInline)
+    .map((d) => formatIndonesianDate(d))
+    .join(', ');
+  return `${head} (+${sorted.length - maxInline} tanggal lainnya, total ${sorted.length} tanggal)`;
+}
+
+export function formatMultiExamDatesFilenamePart(dates: string[]): string {
+  const sorted = normalizeExamDatesList(dates);
+  if (sorted.length === 0) return getTodayIsoDate();
+  if (sorted.length === 1) return sorted[0];
+  if (sorted.length === 2) return `${sorted[0]}_${sorted[1]}`;
+  return `${sorted[0]}_sd_${sorted[sorted.length - 1]}_${sorted.length}Tgl`;
+}
+
+export function formatMultiSessionsLabel(sessions: number[]): string {
+  const sorted = normalizeSessionsList(sessions);
+  if (sorted.length === 0 || sorted.length >= 10) return 'Semua Sesi';
+  return sorted.map((s) => `Sesi ${s}`).join(', ');
+}
+
+export function formatMultiSessionsFilenamePart(sessions: number[]): string {
+  const sorted = normalizeSessionsList(sessions);
+  if (sorted.length === 0 || sorted.length >= 10) return '_SemuaSesi';
+  if (sorted.length === 1) return `_Sesi${sorted[0]}`;
+  return `_Sesi${sorted.join('-')}`;
+}
+
+

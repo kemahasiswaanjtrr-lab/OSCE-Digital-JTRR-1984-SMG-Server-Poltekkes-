@@ -22,8 +22,8 @@ export interface ExportOsceBackupParams {
   students: Student[];
   groups: Group[];
   scores: ScoreRecord[];
-  examDateLabel?: string; // ISO date 'YYYY-MM-DD' or 'ALL'
-  sessionLabel?: number | 'ALL';
+  examDateLabel?: string; // ISO date 'YYYY-MM-DD', multi-date slug, or 'ALL'
+  sessionLabel?: number | string;
   scopeTag?: string; // optional extra tag e.g. group name or NIM
 }
 
@@ -429,11 +429,13 @@ export function exportOsceBackupExcel(params: ExportOsceBackupParams): string {
       ? sanitizeFilenamePart(examDateLabel)
       : todayIso;
   const sessionPart =
-    sessionLabel && sessionLabel !== 'ALL'
+    typeof sessionLabel === 'number' && sessionLabel > 0
       ? `Sesi${sessionLabel}`
-      : scopeTag
-        ? sanitizeFilenamePart(scopeTag)
-        : 'SemuaSesi';
+      : typeof sessionLabel === 'string' && sessionLabel && sessionLabel !== 'ALL'
+        ? sanitizeFilenamePart(sessionLabel)
+        : scopeTag
+          ? sanitizeFilenamePart(scopeTag)
+          : 'SemuaSesi';
 
   const filename = `Backup_OSCE_${prodiPart}_${datePart}_${sessionPart}.xlsx`;
   XLSX.writeFile(wb, filename);

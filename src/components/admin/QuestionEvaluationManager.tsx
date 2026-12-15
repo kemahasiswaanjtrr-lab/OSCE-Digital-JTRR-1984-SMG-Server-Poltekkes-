@@ -5,13 +5,17 @@ import {
   BarChart3,
   BookOpen,
   Calendar,
+  Check,
   CheckCircle2,
   ClipboardCheck,
   Download,
   FileSpreadsheet,
   FileText,
+  Layers,
   MessageSquare,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   UserCheck,
@@ -32,9 +36,15 @@ import {
 import {
   extractExamTitleFromQuestion,
   formatIndonesianDate,
+  formatMultiExamDatesFilenamePart,
+  formatMultiExamDatesLabel,
+  formatMultiSessionsFilenamePart,
+  formatMultiSessionsLabel,
   getItemExamDate,
   getItemSessionNumber,
   isValidIsoDate,
+  normalizeExamDatesList,
+  normalizeSessionsList,
   resolveActiveQuestionForStation,
 } from '../../utils/osceHelpers';
 import {
@@ -77,23 +87,32 @@ function classifyDifficulty(avg: number | null): QuestionDifficultyCategory {
   return 'SUKAR';
 }
 
-function scheduleKeyMatchesDateSession(
+function scheduleKeyMatchesMultiDateSession(
   key: string,
-  targetDate: string,
-  targetSession: number
-): boolean {
+  targetDates: Set<string>,
+  targetSessions: Set<number>
+): { matched: boolean; date: string; session?: number } {
   const clean = String(key || '').trim();
-  if (!clean || !targetDate) return false;
-  if (!clean.startsWith(targetDate)) return false;
-  if (targetSession <= 0) return true;
-  const match = clean.match(/S(\d+)$/i);
-  if (!match) return true;
-  return Number(match[1]) === targetSession;
+  if (!clean || targetDates.size === 0) return { matched: false, date: '' };
+  const dateMatch = clean.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (!dateMatch || !targetDates.has(dateMatch[1])) return { matched: false, date: '' };
+  const sessMatch = clean.match(/S(\d+)$/i);
+  const sessNum = sessMatch ? Number(sessMatch[1]) : undefined;
+  if (targetSessions.size > 0 && sessNum !== undefined && !targetSessions.has(sessNum)) {
+    return { matched: false, date: dateMatch[1], session: sessNum };
+  }
+  return { matched: true, date: dateMatch[1], session: sessNum };
 }
 
 function extractDateFromScheduleKey(key: string): string {
   const m = String(key || '').trim().match(/^(\d{4}-\d{2}-\d{2})/);
   return m && isValidIsoDate(m[1]) ? m[1] : '';
+}
+
+function extractSessionFromScheduleKey(key: string): number | null {
+  const m = String(key || '').trim().match(/S(\d+)$/i);
+  const n = m ? Number(m[1]) : NaN;
+  return Number.isFinite(n) && n >= 1 && n <= 10 ? n : null;
 }
 
 export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps> = ({
@@ -114,9 +133,11 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
 }) => {
   const config = configs[prodiId];
 
-  const [filterExamDate, setFilterExamDate] = useState<string>('');
-  const [filterSession, setFilterSession] = useState<number>(0);
-  const [filterStationId, setFilterStationId] = useState<string>('ALL');
+  const [selectedExamDates, setSelectedExamDates] = useState<string[]>([]);
+  const [customExamDates, setCustomExamDates] = useState<string[]>([]);
+  const [customDateInput, setCustomDateInput] = useState<string>('');
+  const [selectedSessions, setSelectedSessions] = useState<number[]>([]); // [] = Semua Sesi
+  const [hasExplicitlyResetDates, setHasExplicitlyResetDates] = useState<boolean>(false);
   const [search, setSearch] = useState<string>('');
   const [loadingCloud, setLoadingCloud] = useState<boolean>(false);
   const [cloudScoresOverride, setCloudScoresOverride] = useState<ScoreRecord[] | null>(null);
@@ -201,6 +222,9 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
         if (d) set.add(d);
       }
     }
+    for (const cd of customExamDates) {
+      if (isValidIsoDate(cd)) set.add(cd);
+    }
     return Array.from(set).sort((a, b) => (a < b ? 1 : -1));
   }, [
     config.activeExamDate,
@@ -212,6 +236,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
     prodiId,
     studentMap,
     groupMap,
+    customExamDates,
   ]);
 
   // Reset & pick default date when switching prodi
@@ -220,9 +245,9 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       (isValidIsoDate(config.activeExamDate) ? String(config.activeExamDate).trim() : '') ||
       availableExamDates[0] ||
       '';
-    setFilterExamDate(defaultDate);
-    setFilterSession(0);
-    setFilterStationId('ALL');
+    setSelectedExamDates(defaultDate ? [defaultDate] : []);
+    setHasExplicitlyResetDates(false);
+    setSelectedSessions([]);
     setSearch('');
     setCloudScoresOverride(null);
     setCloudEvalsOverride(null);
@@ -231,22 +256,137 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
   }, [prodiId]);
 
   useEffect(() => {
-    if (!filterExamDate && availableExamDates.length > 0) {
-      setFilterExamDate(availableExamDates[0]);
+    if (!hasExplicitlyResetDates && selectedExamDates.length === 0 && availableExamDates.length > 0) {
+      setSelectedExamDates([availableExamDates[0]]);
     }
-  }, [filterExamDate, availableExamDates]);
+  }, [hasExplicitlyResetDates, selectedExamDates.length, availableExamDates]);
 
-  const hasSelectedExamDate = isValidIsoDate(filterExamDate);
+  const normalizedSelectedDates = useMemo(
+    () => normalizeExamDatesList(selectedExamDates),
+    [selectedExamDates]
+  );
+  const normalizedSelectedSessions = useMemo(
+    () => normalizeSessionsList(selectedSessions),
+    [selectedSessions]
+  );
+  const hasSelectedExamDate = normalizedSelectedDates.length > 0;
+
+  const selectedDatesLabel = useMemo(
+    () =>
+      hasSelectedExamDate ? formatMultiExamDatesLabel(normalizedSelectedDates, 4) : 'Belum dipilih',
+    [hasSelectedExamDate, normalizedSelectedDates]
+  );
+
+  const selectedSessionsLabel = useMemo(
+    () => formatMultiSessionsLabel(normalizedSelectedSessions),
+    [normalizedSelectedSessions]
+  );
+
+  const filenamePreview = useMemo(() => {
+    const datePart = formatMultiExamDatesFilenamePart(normalizedSelectedDates);
+    const prodiPart = prodiId === 'trp' ? 'TRP' : 'Radiologi';
+    const sessPart = formatMultiSessionsFilenamePart(normalizedSelectedSessions);
+    return `Laporan_Evaluasi_Soal_OSCE_${datePart}_${prodiPart}${sessPart}`;
+  }, [normalizedSelectedDates, normalizedSelectedSessions, prodiId]);
+
+  // Sessions recorded on selected dates (for visual highlighting)
+  const recordedSessionsOnSelectedDates = useMemo(() => {
+    const set = new Set<number>();
+    const dateSet = new Set(normalizedSelectedDates);
+    if (dateSet.size === 0) return set;
+    for (const g of groups) {
+      if (g.prodiId !== prodiId) continue;
+      if (dateSet.has(getItemExamDate(g, ''))) set.add(getItemSessionNumber(g, 1));
+    }
+    for (const sc of effectiveScores) {
+      const stu = studentMap.get(sc.studentId);
+      const grp = groupMap.get(sc.groupId);
+      const d =
+        (isValidIsoDate(sc.examDate) ? String(sc.examDate).trim() : '') ||
+        (stu ? getItemExamDate(stu, '') : '') ||
+        (grp ? getItemExamDate(grp, '') : '');
+      if (dateSet.has(d)) {
+        const s =
+          sc.sessionNumber ??
+          (stu
+            ? getItemSessionNumber(stu, grp ? getItemSessionNumber(grp, 1) : 1)
+            : grp
+              ? getItemSessionNumber(grp, 1)
+              : 1);
+        set.add(s);
+      }
+    }
+    for (const qe of effectiveQuestionEvals) {
+      if (dateSet.has(qe.examDate)) set.add(qe.sessionNumber || 1);
+    }
+    for (const es of examinerSchedules) {
+      if (es.prodiId !== prodiId) continue;
+      for (const k of es.scheduleKeys || []) {
+        const d = extractDateFromScheduleKey(k);
+        const s = extractSessionFromScheduleKey(k);
+        if (d && dateSet.has(d) && s) set.add(s);
+      }
+    }
+    return set;
+  }, [
+    normalizedSelectedDates,
+    groups,
+    prodiId,
+    effectiveScores,
+    effectiveQuestionEvals,
+    examinerSchedules,
+    studentMap,
+    groupMap,
+  ]);
+
+  const toggleExamDate = (iso: string) => {
+    if (!isValidIsoDate(iso)) return;
+    setHasExplicitlyResetDates(false);
+    setSelectedExamDates((prev) =>
+      prev.includes(iso) ? prev.filter((d) => d !== iso) : normalizeExamDatesList([...prev, iso])
+    );
+  };
+
+  const handleSelectAllDates = () => {
+    setHasExplicitlyResetDates(false);
+    setSelectedExamDates(normalizeExamDatesList(availableExamDates));
+  };
+
+  const handleResetDates = () => {
+    setHasExplicitlyResetDates(true);
+    setSelectedExamDates([]);
+  };
+
+  const handleAddCustomDate = () => {
+    const clean = customDateInput.trim();
+    if (!isValidIsoDate(clean)) return;
+    setCustomExamDates((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    setHasExplicitlyResetDates(false);
+    setSelectedExamDates((prev) => normalizeExamDatesList([...prev, clean]));
+    setCustomDateInput('');
+  };
+
+  const toggleSessionNumber = (num: number) => {
+    setSelectedSessions((prev) =>
+      prev.includes(num) ? prev.filter((s) => s !== num) : normalizeSessionsList([...prev, num])
+    );
+  };
+
+  const handleSelectAllSessions = () => {
+    setSelectedSessions([]);
+  };
+
   const prodiQuestions = useMemo(
     () => questionBank.filter((q) => q.prodiId === prodiId),
     [questionBank, prodiId]
   );
 
-  // Build evaluation rows ONLY for questions actually used/tested on filterExamDate
+  // Build evaluation rows ONLY for questions actually used/tested on selected dates & sessions (ALL active stations)
   const evaluationRows = useMemo<QuestionEvaluationRow[]>(() => {
     if (!hasSelectedExamDate) return [];
 
-    const selectedDate = filterExamDate.trim();
+    const selectedDateSet = new Set(normalizedSelectedDates);
+    const selectedSessionSet = new Set(normalizedSelectedSessions);
     const activeMap = activeQuestionIds[prodiId] || {};
     const stationMap = new Map(config.stations.map((st) => [st.id, st]));
     const questionById = new Map(prodiQuestions.map((q) => [q.id, q]));
@@ -269,19 +409,38 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       );
     };
 
-    // Groups scheduled on selectedDate (+ optional filterSession)
-    const groupsOnDate = groups.filter((g) => {
+    // Groups scheduled on selected dates & sessions
+    const groupsOnScope = groups.filter((g) => {
       if (g.prodiId !== prodiId) return false;
       const gDate = getItemExamDate(g, '');
-      if (gDate !== selectedDate) return false;
-      if (filterSession > 0 && getItemSessionNumber(g, 1) !== filterSession) return false;
+      if (!selectedDateSet.has(gDate)) return false;
+      if (selectedSessionSet.size > 0 && !selectedSessionSet.has(getItemSessionNumber(g, 1))) {
+        return false;
+      }
       return true;
     });
-    const groupOnDateIdSet = new Set(groupsOnDate.map((g) => g.id));
+    const groupOnScopeIdSet = new Set(groupsOnScope.map((g) => g.id));
 
-    // Plotted examiners per station on selectedDate
+    // Plotted examiners & dates per station on selected dates & sessions
     const plottedExaminersByStation = new Map<string, Set<string>>();
-    const activePlottedStations = new Set<string>();
+    const activePlottedStationDates = new Map<string, Set<string>>();
+    const activePlottedStationSessions = new Map<string, Set<number>>();
+
+    const addStationPlotted = (stId: string, date?: string, session?: number) => {
+      if (!activePlottedStationDates.has(stId)) {
+        activePlottedStationDates.set(stId, new Set<string>());
+      }
+      if (date && isValidIsoDate(date)) {
+        activePlottedStationDates.get(stId)!.add(date);
+      }
+      if (!activePlottedStationSessions.has(stId)) {
+        activePlottedStationSessions.set(stId, new Set<number>());
+      }
+      if (typeof session === 'number' && session >= 1 && session <= 10) {
+        activePlottedStationSessions.get(stId)!.add(session);
+      }
+    };
+
     const addStationExaminer = (stId: string, name: string) => {
       const clean = String(name || '').trim();
       if (!clean) return;
@@ -293,36 +452,47 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
 
     for (const p of plotting) {
       if (p.prodiId !== prodiId) continue;
-      if (!groupOnDateIdSet.has(p.groupId)) continue;
-      activePlottedStations.add(p.stationId);
+      if (!groupOnScopeIdSet.has(p.groupId)) continue;
+      const grp = groupMap.get(p.groupId);
+      addStationPlotted(
+        p.stationId,
+        grp ? getItemExamDate(grp, '') : undefined,
+        grp ? getItemSessionNumber(grp, 1) : undefined
+      );
       const ex = examinerMap.get(p.examinerId);
       if (ex?.name) addStationExaminer(p.stationId, ex.name);
     }
 
     for (const es of examinerSchedules) {
       if (es.prodiId !== prodiId) continue;
-      const matches = (es.scheduleKeys || []).some((k) =>
-        scheduleKeyMatchesDateSession(k, selectedDate, filterSession)
-      );
-      if (!matches) continue;
-      activePlottedStations.add(es.stationId);
-      if (es.examinerName) addStationExaminer(es.stationId, es.examinerName);
+      let anyMatch = false;
+      for (const k of es.scheduleKeys || []) {
+        const res = scheduleKeyMatchesMultiDateSession(k, selectedDateSet, selectedSessionSet);
+        if (res.matched) {
+          anyMatch = true;
+          addStationPlotted(es.stationId, res.date, res.session);
+        }
+      }
+      if (anyMatch && es.examinerName) {
+        addStationExaminer(es.stationId, es.examinerName);
+      }
     }
 
-    // If groups are scheduled on this date, all stations with an active question are considered scheduled
-    if (groupsOnDate.length > 0) {
+    // If groups are scheduled on these dates/sessions, all stations with an active question are considered scheduled
+    if (groupsOnScope.length > 0) {
       for (const st of config.stations) {
         if (st.liveExaminerName?.trim()) {
           addStationExaminer(st.id, st.liveExaminerName);
         }
         const activeQ = getStationActiveQuestion(st.id);
         if (activeQ) {
-          activePlottedStations.add(st.id);
+          for (const g of groupsOnScope) {
+            addStationPlotted(st.id, getItemExamDate(g, ''), getItemSessionNumber(g, 1));
+          }
         }
       }
     }
 
-    // Group scores matching selectedDate (+ optional filterSession) by resolved question key
     interface Bucket {
       questionId: string;
       stationId: string;
@@ -335,6 +505,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       scores: ScoreRecord[];
       feedbackMap: Map<string, QuestionFeedbackEntry>;
       examinerNames: Set<string>;
+      examDates: Set<string>;
       sessions: Set<number>;
       reasons: Set<string>;
     }
@@ -351,7 +522,9 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       questionTitleFallback?: string;
     }): Bucket => {
       const st = stationMap.get(params.stationId);
-      const q = params.question || (params.questionIdFallback ? questionById.get(params.questionIdFallback) : undefined);
+      const q =
+        params.question ||
+        (params.questionIdFallback ? questionById.get(params.questionIdFallback) : undefined);
       const bucketKey = q?.id || params.questionIdFallback || `station::${params.stationId}`;
       const existing = buckets.get(bucketKey);
       if (existing) return existing;
@@ -382,11 +555,11 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
         scores: [],
         feedbackMap: new Map(),
         examinerNames: new Set<string>(),
+        examDates: new Set<string>(),
         sessions: new Set<number>(),
         reasons: new Set<string>(),
       };
 
-      // Seed plotted examiners for this station on selectedDate
       const plottedSet = plottedExaminersByStation.get(created.stationId);
       if (plottedSet) {
         for (const name of plottedSet) created.examinerNames.add(name);
@@ -399,7 +572,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       return created;
     };
 
-    // 1) Process all scores on selectedDate
+    // 1) Process all scores matching checked dates & sessions
     for (const sc of effectiveScores) {
       const stu = studentMap.get(sc.studentId);
       const grp = groupMap.get(sc.groupId);
@@ -407,7 +580,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
         (isValidIsoDate(sc.examDate) ? String(sc.examDate).trim() : '') ||
         (stu ? getItemExamDate(stu, '') : '') ||
         (grp ? getItemExamDate(grp, '') : '');
-      if (scDate !== selectedDate) continue;
+      if (!selectedDateSet.has(scDate)) continue;
 
       const scSession =
         sc.sessionNumber ??
@@ -416,7 +589,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
           : grp
             ? getItemSessionNumber(grp, 1)
             : 1);
-      if (filterSession > 0 && scSession !== filterSession) continue;
+      if (selectedSessionSet.size > 0 && !selectedSessionSet.has(scSession)) continue;
 
       const matchedQ =
         (sc.questionId ? questionById.get(sc.questionId) : undefined) ||
@@ -432,6 +605,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       });
 
       bucket.scores.push(sc);
+      bucket.examDates.add(scDate);
       bucket.sessions.add(scSession);
       bucket.reasons.add('Memiliki penilaian mahasiswa');
       if (sc.examinerName?.trim()) {
@@ -461,11 +635,11 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       }
     }
 
-    // 2) Process dedicated questionEvaluations on selectedDate (both mirrored & standalone)
+    // 2) Process dedicated questionEvaluations matching checked dates & sessions
     for (const qe of effectiveQuestionEvals) {
-      if (qe.examDate !== selectedDate) continue;
+      if (!selectedDateSet.has(qe.examDate)) continue;
       const qeSession = qe.sessionNumber || 1;
-      if (filterSession > 0 && qeSession !== filterSession) continue;
+      if (selectedSessionSet.size > 0 && !selectedSessionSet.has(qeSession)) continue;
 
       const matchedQ =
         (qe.questionId ? questionById.get(qe.questionId) : undefined) ||
@@ -481,6 +655,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
         questionTitleFallback: qe.questionTitle,
       });
 
+      bucket.examDates.add(qe.examDate);
       bucket.sessions.add(qeSession);
       bucket.reasons.add('Memiliki catatan evaluasi penguji');
       if (qe.examinerName?.trim()) {
@@ -488,7 +663,6 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       }
 
       const dedupKey = qe.scoreId ? `score::${qe.scoreId}` : `eval::${qe.id}`;
-      // If score feedback already captured, keep the newer or richer one
       if (!bucket.feedbackMap.has(dedupKey)) {
         bucket.feedbackMap.set(dedupKey, {
           scoreId: qe.scoreId || '',
@@ -513,17 +687,19 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       }
     }
 
-    // 3) Include active plotted questions on stations active on selectedDate (even if scores haven't been graded yet)
-    for (const stId of activePlottedStations) {
+    // 3) Include active plotted questions on all active stations for checked dates & sessions
+    for (const [stId, matchedDates] of activePlottedStationDates.entries()) {
       const activeQ = getStationActiveQuestion(stId);
       if (!activeQ) continue;
       const bucket = ensureBucket({
         question: activeQ,
         stationId: stId,
       });
-      bucket.reasons.add('Aktif di jadwal/plotting tanggal terpilih');
-      for (const g of groupsOnDate) {
-        bucket.sessions.add(getItemSessionNumber(g, 1));
+      bucket.reasons.add('Aktif di jadwal/plotting periode terpilih');
+      for (const d of matchedDates) bucket.examDates.add(d);
+      const matchedSess = activePlottedStationSessions.get(stId);
+      if (matchedSess) {
+        for (const s of matchedSess) bucket.sessions.add(s);
       }
     }
 
@@ -544,8 +720,11 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       const passRatePct =
         testedStudentCount > 0 ? Math.round((passedCount / testedStudentCount) * 100) : null;
 
-      const feedbacks = Array.from(b.feedbackMap.values()).sort((a, c) =>
-        a.sessionNumber - c.sessionNumber || (a.updatedAt < c.updatedAt ? 1 : -1)
+      const feedbacks = Array.from(b.feedbackMap.values()).sort(
+        (a, c) =>
+          (a.examDate || '').localeCompare(c.examDate || '') ||
+          a.sessionNumber - c.sessionNumber ||
+          (a.updatedAt < c.updatedAt ? 1 : -1)
       );
 
       rows.push({
@@ -561,7 +740,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
         isActiveInStation: b.isActiveInStation,
         usageStatus: 'SUDAH_DIPAKAI',
         usedReason: Array.from(b.reasons).join(' · '),
-        examDates: [selectedDate],
+        examDates: Array.from(b.examDates).sort(),
         sessions: Array.from(b.sessions).sort((a, c) => a - c),
         testedStudentCount,
         passedCount,
@@ -583,8 +762,8 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
     return rows;
   }, [
     hasSelectedExamDate,
-    filterExamDate,
-    filterSession,
+    normalizedSelectedDates,
+    normalizedSelectedSessions,
     activeQuestionIds,
     prodiId,
     config.stations,
@@ -601,29 +780,26 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
     groupMap,
   ]);
 
-  // Additional UI filter (station + search)
+  // Search filter only (all active stations automatically included)
   const visibleRows = useMemo(() => {
     const q = search.trim().toLowerCase();
+    if (!q) return evaluationRows;
     return evaluationRows.filter((row) => {
-      if (filterStationId !== 'ALL' && row.stationId !== filterStationId) return false;
-      if (q) {
-        const hay = [
-          row.stationName,
-          `stase ${row.stationOrder}`,
-          row.questionCode,
-          row.variantLabel,
-          row.examTitle,
-          row.prodiName,
-          ...row.examinerNames,
-          ...row.feedbacks.map((f) => `${f.examinerName} ${f.feedback} ${f.notes}`),
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+      const hay = [
+        row.stationName,
+        `stase ${row.stationOrder}`,
+        row.questionCode,
+        row.variantLabel,
+        row.examTitle,
+        row.prodiName,
+        ...row.examinerNames,
+        ...row.feedbacks.map((f) => `${f.examinerName} ${f.feedback} ${f.notes}`),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
     });
-  }, [evaluationRows, filterStationId, search]);
+  }, [evaluationRows, search]);
 
   const kpi = useMemo(() => {
     const usedCount = visibleRows.length;
@@ -640,17 +816,21 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
     setLoadingCloud(true);
     setActionMsg(null);
     try {
+      const singleDate =
+        normalizedSelectedDates.length === 1 ? normalizedSelectedDates[0] : undefined;
+      const singleSession =
+        normalizedSelectedSessions.length === 1 ? normalizedSelectedSessions[0] : undefined;
       const [scoresRes, evalsRes] = await Promise.all([
         fetchFilteredScoresOnceFromPocketBase({
           prodiId,
-          examDate: hasSelectedExamDate ? filterExamDate : undefined,
-          sessionNumber: filterSession > 0 ? filterSession : undefined,
+          examDate: singleDate,
+          sessionNumber: singleSession,
           preferCache: false,
         }),
         fetchQuestionEvaluationsFromPocketBase({
           prodiId,
-          examDate: hasSelectedExamDate ? filterExamDate : undefined,
-          sessionNumber: filterSession > 0 ? filterSession : undefined,
+          examDate: singleDate,
+          sessionNumber: singleSession,
         }),
         onRefreshState ? onRefreshState().catch(() => {}) : Promise.resolve(),
       ]);
@@ -668,13 +848,13 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
     } finally {
       setLoadingCloud(false);
     }
-  }, [prodiId, hasSelectedExamDate, filterExamDate, filterSession, onRefreshState]);
+  }, [prodiId, normalizedSelectedDates, normalizedSelectedSessions, onRefreshState]);
 
   const handleExportPdf = () => {
     if (!hasSelectedExamDate) {
       setActionMsg({
         type: 'err',
-        text: 'Pilih Tanggal Ujian terlebih dahulu sebelum mengunduh Laporan Evaluasi Soal (PDF).',
+        text: 'Centang minimal 1 Tanggal Ujian terlebih dahulu sebelum mengunduh Laporan Evaluasi Soal (PDF).',
       });
       return;
     }
@@ -683,12 +863,16 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       prodiId,
       config,
       rows: visibleRows,
-      examDateFilter: filterExamDate,
-      sessionFilter: filterSession > 0 ? filterSession : undefined,
+      examDateFilter:
+        normalizedSelectedDates.length === 1 ? normalizedSelectedDates[0] : undefined,
+      examDatesFilter: normalizedSelectedDates,
+      sessionFilter:
+        normalizedSelectedSessions.length === 1 ? normalizedSelectedSessions[0] : undefined,
+      sessionsFilter: normalizedSelectedSessions,
     });
     setActionMsg({
       type: 'ok',
-      text: `Laporan Evaluasi Soal (PDF) berhasil diunduh: ${filename}`,
+      text: `Laporan Evaluasi Soal (PDF) berhasil diunduh: ${filename} (${selectedDatesLabel} · ${selectedSessionsLabel}).`,
     });
   };
 
@@ -696,7 +880,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
     if (!hasSelectedExamDate) {
       setActionMsg({
         type: 'err',
-        text: 'Pilih Tanggal Ujian terlebih dahulu sebelum mengunduh Laporan Evaluasi Soal (Excel).',
+        text: 'Centang minimal 1 Tanggal Ujian terlebih dahulu sebelum mengunduh Laporan Evaluasi Soal (Excel).',
       });
       return;
     }
@@ -705,12 +889,16 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       prodiId,
       config,
       rows: visibleRows,
-      examDateFilter: filterExamDate,
-      sessionFilter: filterSession > 0 ? filterSession : undefined,
+      examDateFilter:
+        normalizedSelectedDates.length === 1 ? normalizedSelectedDates[0] : undefined,
+      examDatesFilter: normalizedSelectedDates,
+      sessionFilter:
+        normalizedSelectedSessions.length === 1 ? normalizedSelectedSessions[0] : undefined,
+      sessionsFilter: normalizedSelectedSessions,
     });
     setActionMsg({
       type: 'ok',
-      text: `Laporan Evaluasi Soal (Excel) berhasil diunduh: ${filename}`,
+      text: `Laporan Evaluasi Soal (Excel) berhasil diunduh: ${filename} (${selectedDatesLabel} · ${selectedSessionsLabel}).`,
     });
   };
 
@@ -718,7 +906,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
     if (!hasSelectedExamDate) {
       setActionMsg({
         type: 'err',
-        text: 'Pilih Tanggal Ujian terlebih dahulu sebelum mengunduh Laporan Evaluasi Soal (CSV).',
+        text: 'Centang minimal 1 Tanggal Ujian terlebih dahulu sebelum mengunduh Laporan Evaluasi Soal (CSV).',
       });
       return;
     }
@@ -727,12 +915,16 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       prodiId,
       config,
       rows: visibleRows,
-      examDateFilter: filterExamDate,
-      sessionFilter: filterSession > 0 ? filterSession : undefined,
+      examDateFilter:
+        normalizedSelectedDates.length === 1 ? normalizedSelectedDates[0] : undefined,
+      examDatesFilter: normalizedSelectedDates,
+      sessionFilter:
+        normalizedSelectedSessions.length === 1 ? normalizedSelectedSessions[0] : undefined,
+      sessionsFilter: normalizedSelectedSessions,
     });
     setActionMsg({
       type: 'ok',
-      text: `Laporan Evaluasi Soal (CSV) berhasil diunduh: ${filename}`,
+      text: `Laporan Evaluasi Soal (CSV) berhasil diunduh: ${filename} (${selectedDatesLabel} · ${selectedSessionsLabel}).`,
     });
   };
 
@@ -862,107 +1054,206 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
           </div>
         </div>
 
-        {/* Mandatory Exam Date Filter Banner */}
+        {/* Multi-Select Exam Dates & Multi-Select Sessions Filter Panel */}
         <div
-          className={`rounded-xl border p-3.5 space-y-2.5 ${
+          className={`rounded-xl border p-4 space-y-4 ${
             hasSelectedExamDate
               ? 'bg-amber-50/70 border-amber-200'
               : 'bg-rose-50 border-rose-300'
           }`}
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-bold text-slate-800">
               <Calendar className="w-4 h-4 text-amber-700 shrink-0" />
-              <span>
-                Filter Pilih Tanggal Ujian Evaluasi Soal (Wajib Pilih Tanggal Sebelum Mengunduh):
+              <span>Filter Tanggal &amp; Sesi Evaluasi Soal (Multi-Select)</span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-amber-200 text-[11px] font-semibold text-amber-900">
+                <Layers className="w-3 h-3" />
+                Otomatis Semua Stase Aktif ({config.stations.length} Stase)
               </span>
             </div>
             {hasSelectedExamDate ? (
               <span className="text-xs font-semibold text-amber-900">
-                Terpilih: {formatIndonesianDate(filterExamDate)} · File:{' '}
+                File:{' '}
                 <code className="font-mono text-[11px] bg-white px-1.5 py-0.5 rounded border border-amber-200">
-                  Laporan_Evaluasi_Soal_OSCE_{filterExamDate}_...
+                  {filenamePreview}.pdf / .xlsx / .csv
                 </code>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 text-xs font-bold text-rose-800">
                 <AlertCircle className="w-3.5 h-3.5" />
-                Pilih tanggal ujian terlebih dahulu untuk menampilkan soal terpakai &amp; mengunduh laporan
+                Centang minimal 1 tanggal ujian untuk menampilkan soal terpakai &amp; mengunduh laporan
               </span>
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <input
-              type="date"
-              value={filterExamDate}
-              onChange={(e) => setFilterExamDate(e.target.value)}
-              aria-label="Pilih Tanggal Ujian Evaluasi Soal"
-              className="min-h-10 px-3 py-2 rounded-lg border border-amber-300 bg-white text-sm font-mono-tabular font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-600"
-            />
+          {/* 1. Multi-Select Tanggal Ujian */}
+          <div className="bg-white/90 border border-slate-200 rounded-lg p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-800">
+                1. Tanggal Ujian ({normalizedSelectedDates.length} dipilih):{' '}
+                <span className="font-semibold text-amber-800">{selectedDatesLabel}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={availableExamDates.length === 0}
+                  onClick={handleSelectAllDates}
+                  className="px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 disabled:opacity-40 cursor-pointer"
+                >
+                  Pilih Semua Tanggal ({availableExamDates.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={normalizedSelectedDates.length === 0}
+                  onClick={handleResetDates}
+                  className="px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              </div>
+            </div>
 
-            <select
-              value={filterSession}
-              onChange={(e) => setFilterSession(Number(e.target.value))}
-              className="min-h-10 px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium"
-            >
-              <option value={0}>Semua Sesi (1–10)</option>
-              {EXAM_SESSION_NUMBERS.map((num) => (
-                <option key={num} value={num}>
-                  Sesi {num}
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-wrap items-center gap-2">
+              {availableExamDates.length === 0 ? (
+                <span className="text-xs text-slate-500">
+                  Belum ada tanggal ujian tercatat. Tambahkan tanggal secara manual di bawah.
+                </span>
+              ) : (
+                availableExamDates.map((iso) => {
+                  const checked = normalizedSelectedDates.includes(iso);
+                  return (
+                    <label
+                      key={iso}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer select-none ${
+                        checked
+                          ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:border-amber-500'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleExamDate(iso)}
+                        className="sr-only"
+                      />
+                      <span
+                        className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+                          checked
+                            ? 'bg-white text-amber-700 border-white'
+                            : 'bg-white border-slate-400'
+                        }`}
+                      >
+                        {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                      </span>
+                      <span>{formatIndonesianDate(iso)}</span>
+                    </label>
+                  );
+                })
+              )}
 
-            <select
-              value={filterStationId}
-              onChange={(e) => setFilterStationId(e.target.value)}
-              className="min-h-10 px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
-            >
-              <option value="ALL">Semua Stase ({config.stations.length})</option>
-              {config.stations.map((st) => (
-                <option key={st.id} value={st.id}>
-                  Stase {st.order}: {st.name}
-                </option>
-              ))}
-            </select>
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari soal, penguji, atau isi masukan..."
-                className="w-full min-h-10 pl-9 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
-              />
+              <div className="inline-flex items-center gap-1 ml-auto">
+                <input
+                  type="date"
+                  value={customDateInput}
+                  onChange={(e) => setCustomDateInput(e.target.value)}
+                  aria-label="Tambah tanggal ujian evaluasi soal"
+                  className="h-8 px-2 rounded-md border border-slate-300 bg-white text-xs font-mono-tabular text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-600"
+                />
+                <button
+                  type="button"
+                  disabled={!isValidIsoDate(customDateInput)}
+                  onClick={handleAddCustomDate}
+                  className="h-8 px-2.5 rounded-md bg-slate-800 hover:bg-slate-900 disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Tambah</span>
+                </button>
+              </div>
             </div>
           </div>
 
-          {availableExamDates.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              <span className="text-[11px] font-semibold text-slate-600">
-                Tanggal ujian tercatat:
-              </span>
-              {availableExamDates.slice(0, 8).map((iso) => {
-                const active = filterExamDate === iso;
+          {/* 2. Multi-Select Sesi Ujian */}
+          <div className="bg-white/90 border border-slate-200 rounded-lg p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-800">
+                2. Sesi Ujian:{' '}
+                <span className="font-semibold text-amber-800">{selectedSessionsLabel}</span>
+              </div>
+              {normalizedSelectedSessions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSelectAllSessions}
+                  className="px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 cursor-pointer"
+                >
+                  Tampilkan Semua Sesi
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleSelectAllSessions}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                  normalizedSelectedSessions.length === 0
+                    ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                    : 'bg-white text-slate-700 border-slate-300 hover:border-amber-500'
+                }`}
+              >
+                {normalizedSelectedSessions.length === 0 && (
+                  <Check className="w-3 h-3 stroke-[3]" />
+                )}
+                <span>Semua Sesi</span>
+              </button>
+
+              {EXAM_SESSION_NUMBERS.map((num) => {
+                const checked = normalizedSelectedSessions.includes(num);
+                const hasData = recordedSessionsOnSelectedDates.has(num);
                 return (
-                  <button
-                    key={iso}
-                    type="button"
-                    onClick={() => setFilterExamDate(iso)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-amber-600 text-white border-amber-600'
-                        : 'bg-white text-slate-700 border-slate-300 hover:border-amber-500'
+                  <label
+                    key={num}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer select-none ${
+                      checked
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                        : hasData
+                          ? 'bg-amber-50/80 text-amber-900 border-amber-300 hover:border-amber-500'
+                          : 'bg-white text-slate-600 border-slate-300 hover:border-amber-500'
                     }`}
                   >
-                    {formatIndonesianDate(iso)}
-                  </button>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleSessionNumber(num)}
+                      className="sr-only"
+                    />
+                    <span
+                      className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+                        checked
+                          ? 'bg-white text-amber-700 border-white'
+                          : 'bg-white border-slate-400'
+                      }`}
+                    >
+                      {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                    </span>
+                    <span>Sesi {num}</span>
+                  </label>
                 );
               })}
             </div>
-          )}
+          </div>
+
+          {/* 3. Pencarian Soal / Penguji / Isi Masukan (Tanpa Dropdown Stase — Otomatis Semua Stase) */}
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari judul soal, kode paket, penguji, atau isi catatan masukan..."
+              className="w-full min-h-10 pl-9 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+            />
+          </div>
         </div>
 
         {actionMsg && (
@@ -988,7 +1279,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-semibold text-slate-500">Soal Digunakan Pada Tanggal Ini</div>
+          <div className="text-xs font-semibold text-slate-500">Soal Digunakan Pada Periode Ini</div>
           <div className="text-2xl font-bold font-mono-tabular text-teal-800 mt-1">
             {kpi.usedCount}
           </div>
@@ -1035,26 +1326,24 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
         <div className="bg-white border border-dashed border-amber-300 rounded-xl p-8 text-center space-y-2">
           <Calendar className="w-8 h-8 text-amber-600 mx-auto" />
           <div className="text-sm font-bold text-slate-900">
-            Silakan Pilih Tanggal Ujian Terlebih Dahulu
+            Silakan Centang Minimal Satu Tanggal Ujian
           </div>
           <p className="text-xs text-slate-500 max-w-lg mx-auto">
-            Pilih tanggal ujian pada filter di atas agar sistem hanya menampilkan dan mengekspor
-            soal-soal yang benar-benar digunakan pada hari tersebut beserta seluruh masukan dosen
-            penguji.
+            Pilih satu atau beberapa tanggal ujian pada filter di atas agar sistem hanya menampilkan
+            dan mengekspor soal-soal yang benar-benar digunakan pada periode tersebut beserta seluruh
+            masukan dosen penguji.
           </p>
         </div>
       ) : visibleRows.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
           <BookOpen className="w-8 h-8 text-slate-400 mx-auto" />
           <div className="text-sm font-bold text-slate-900">
-            Tidak Ada Soal yang Digunakan / Diujikan pada {formatIndonesianDate(filterExamDate)}
+            Tidak Ada Soal yang Digunakan / Diujikan pada {selectedDatesLabel}
           </div>
           <p className="text-xs text-slate-500 max-w-xl mx-auto">
             Belum ditemukan jadwal plotting aktif, penilaian mahasiswa, ataupun catatan evaluasi
-            soal pada tanggal{' '}
-            <strong>{formatIndonesianDate(filterExamDate)}</strong>
-            {filterSession > 0 ? ` (Sesi ${filterSession})` : ''}. Soal cadangan dari bank soal
-            sengaja tidak disertakan agar laporan evaluasi akurat.
+            soal pada <strong>{selectedDatesLabel}</strong> ({selectedSessionsLabel}). Soal cadangan
+            dari bank soal sengaja tidak disertakan agar laporan evaluasi akurat.
           </p>
         </div>
       ) : (
@@ -1080,9 +1369,14 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
                     <span className="px-2.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900">
                       Kode/Paket: {row.questionCode}
                     </span>
+                    {row.examDates.length > 0 && (
+                      <span className="text-xs font-medium text-teal-700">
+                        {formatMultiExamDatesLabel(row.examDates, 3)}
+                      </span>
+                    )}
                     {row.sessions.length > 0 && (
                       <span className="text-xs font-medium text-slate-500">
-                        {row.sessions.map((s) => `Sesi ${s}`).join(', ')}
+                        · {row.sessions.map((s) => `Sesi ${s}`).join(', ')}
                       </span>
                     )}
                   </div>
@@ -1186,7 +1480,7 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
                 {row.feedbacks.length === 0 ? (
                   <p className="text-xs italic text-slate-500 bg-white border border-dashed border-slate-200 rounded-lg px-3.5 py-2.5">
                     Belum ada catatan atau saran perbaikan dari dosen penguji untuk soal ini pada{' '}
-                    {formatIndonesianDate(filterExamDate)}.
+                    {selectedDatesLabel} ({selectedSessionsLabel}).
                   </p>
                 ) : (
                   <div className="space-y-2.5">
@@ -1202,6 +1496,11 @@ export const QuestionEvaluationManager: React.FC<QuestionEvaluationManagerProps>
                               <span className="font-bold text-slate-900">
                                 {fbIdx + 1}. {fb.examinerName || 'Dosen Penguji'}
                               </span>
+                              {fb.examDate && isValidIsoDate(fb.examDate) && (
+                                <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
+                                  {formatIndonesianDate(fb.examDate)}
+                                </span>
+                              )}
                               <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900">
                                 Sesi {fb.sessionNumber || '-'}
                               </span>

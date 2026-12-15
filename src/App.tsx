@@ -49,7 +49,6 @@ import { StudentGroupingManager } from './components/admin/StudentGroupingManage
 import { ExaminerPlottingManager } from './components/admin/ExaminerPlottingManager';
 import { LiveRecapMatrix } from './components/admin/LiveRecapMatrix';
 import { QuestionEvaluationManager } from './components/admin/QuestionEvaluationManager';
-import { PocketBaseSyncCard } from './components/admin/PocketBaseSyncCard';
 import { LiveStationExaminerPanel } from './components/admin/LiveStationExaminerPanel';
 import { LiveParticipantControlList } from './components/admin/LiveParticipantControlList';
 import { KocPauseAlertPanel } from './components/admin/KocPauseAlertPanel';
@@ -2796,30 +2795,6 @@ export default function App() {
                     isScheduleControlled={true}
                     onRefreshState={fetchState}
                     onOpenEvaluationReport={() => handleSelectAdminTab('evaluation')}
-                  />
-
-                  <PocketBaseSyncCard
-                    pbUser={pbUser}
-                    authLoading={pbAuthLoading}
-                    connectionStatus={connectionStatus}
-                    checkingConnection={checkingConnection}
-                    realtimeActive={realtimeSyncActive}
-                    syncing={cloudSyncing}
-                    restoring={cloudRestoring}
-                    clearing={cloudClearing}
-                    autoSyncEnabled={autoSyncEnabled}
-                    lastSyncedAt={lastSyncedAt}
-                    cloudCounts={cloudCounts}
-                    nextAutoSyncSeconds={nextAutoSyncSeconds}
-                    actionMessage={pbMessage}
-                    onToggleAutoSync={setAutoSyncEnabled}
-                    onSignInPocketBase={handleSignInPocketBase}
-                    onSignOutPocketBase={handleSignOutPocketBase}
-                    onTestAndRepairConnection={handleTestAndRepairConnection}
-                    onSyncNow={() => handleSyncToPocketBase(false)}
-                    onRestoreFromCloud={handleRestoreFromPocketBase}
-                    onClearLocalAndCloud={handleResetAllData}
-                    onFlushOfflineQueue={handleFlushOfflineQueue}
                   />
                 </>
               );

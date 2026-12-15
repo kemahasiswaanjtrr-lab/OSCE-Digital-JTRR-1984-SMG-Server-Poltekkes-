@@ -12,12 +12,18 @@ import {
   buildRotationSequence,
   compareGroupsChronologically,
   formatIndonesianDate,
+  formatMultiExamDatesFilenamePart,
+  formatMultiExamDatesLabel,
+  formatMultiSessionsFilenamePart,
+  formatMultiSessionsLabel,
   getAttendanceShortLabel,
   getItemExamDate,
   getItemSessionNumber,
   isStudentAbsent,
   isValidIsoDate,
   normalizeActiveAspects,
+  normalizeExamDatesList,
+  normalizeSessionsList,
 } from './osceHelpers';
 
 export interface ExportRecapPdfOptions {
@@ -27,7 +33,9 @@ export interface ExportRecapPdfOptions {
   selectedGroupId: string;
   daySessionLabel: string;
   examDateFilter?: string;
+  examDatesFilter?: string[];
   sessionFilter?: number;
+  sessionsFilter?: number[];
 }
 
 interface SessionBucket {
@@ -159,10 +167,13 @@ function drawOfficialKopHeader(params: {
 
   // Main Report Title
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.8);
+  doc.setFontSize(10.5);
   doc.setTextColor(15, 23, 42);
   doc.text(
-    `LAPORAN NILAI MAHASISWA UJIAN OSCE — TANGGAL ${meta.dateLabel.toUpperCase()}`,
+    truncateText(
+      `LAPORAN NILAI MAHASISWA UJIAN OSCE — ${meta.dateLabel.toUpperCase()} (${meta.sessionLabel.toUpperCase()})`,
+      115
+    ),
     centerX,
     34.8,
     { align: 'center' }
@@ -462,7 +473,9 @@ export function exportRecapPdfByGroup({
   selectedGroupId,
   daySessionLabel,
   examDateFilter,
+  examDatesFilter,
   sessionFilter,
+  sessionsFilter,
 }: ExportRecapPdfOptions): string {
   const doc = new jsPDF({
     orientation: 'landscape',
@@ -484,27 +497,37 @@ export function exportRecapPdfByGroup({
   const sessionBuckets = buildSessionBuckets(recaps, groupMetaById, fallbackDate);
   const rotationSlots: RotationSlot[] = buildRotationSequence(config);
 
-  // Build dynamic metadata from active filters & dataset
+  // Build dynamic metadata from active multi-date & multi-session filters + dataset
   const uniqueDates = Array.from(
     new Set(sessionBuckets.map((b) => b.examDate).filter((d) => isValidIsoDate(d)))
   ).sort();
+  const normalizedSelectedDates = normalizeExamDatesList(
+    examDatesFilter && examDatesFilter.length > 0
+      ? examDatesFilter
+      : examDateFilter && isValidIsoDate(examDateFilter)
+        ? [examDateFilter]
+        : uniqueDates
+  );
   const dateLabel =
-    examDateFilter && isValidIsoDate(examDateFilter)
-      ? formatIndonesianDate(examDateFilter)
-      : uniqueDates.length === 1
-        ? formatIndonesianDate(uniqueDates[0])
-        : uniqueDates.length > 1
-          ? `${formatIndonesianDate(uniqueDates[0])} - ${formatIndonesianDate(uniqueDates[uniqueDates.length - 1])} (${uniqueDates.length} Hari)`
-          : 'Semua Hari Pelaksanaan';
+    normalizedSelectedDates.length > 0
+      ? formatMultiExamDatesLabel(normalizedSelectedDates, 4)
+      : 'Semua Hari Pelaksanaan';
 
+  const normalizedSelectedSessions = normalizeSessionsList(
+    sessionsFilter && sessionsFilter.length > 0
+      ? sessionsFilter
+      : typeof sessionFilter === 'number' && sessionFilter >= 1 && sessionFilter <= 10
+        ? [sessionFilter]
+        : []
+  );
   const uniqueSessions = Array.from(
     new Set(sessionBuckets.map((b) => b.sessionNumber))
   ).sort((a, b) => a - b);
   const sessionLabel =
-    typeof sessionFilter === 'number' && sessionFilter >= 1 && sessionFilter <= 10
-      ? `Sesi ${sessionFilter}`
+    normalizedSelectedSessions.length > 0
+      ? formatMultiSessionsLabel(normalizedSelectedSessions)
       : uniqueSessions.length > 0
-        ? uniqueSessions.map((s) => `Sesi ${s}`).join(', ')
+        ? `Semua Sesi (${uniqueSessions.map((s) => `Sesi ${s}`).join(', ')})`
         : daySessionLabel === 'ALL'
           ? 'Semua Sesi'
           : daySessionLabel;
@@ -1308,12 +1331,11 @@ export function exportRecapPdfByGroup({
     });
   }
 
-  const dateSlug =
-    examDateFilter && isValidIsoDate(examDateFilter)
-      ? sanitizeFilenamePart(examDateFilter)
-      : new Date().toISOString().slice(0, 10);
+  const dateSlug = sanitizeFilenamePart(
+    formatMultiExamDatesFilenamePart(normalizedSelectedDates)
+  );
   const prodiSlug = config.prodiId === 'trp' ? 'TRP' : 'Radiologi';
-  const sessionSlug = sessionFilter && sessionFilter > 0 ? `_Sesi${sessionFilter}` : '';
+  const sessionSlug = formatMultiSessionsFilenamePart(normalizedSelectedSessions);
   const groupSlug =
     selectedGroupId !== 'ALL' && selectedGroupMeta
       ? `_${sanitizeFilenamePart(selectedGroupMeta.name)}`

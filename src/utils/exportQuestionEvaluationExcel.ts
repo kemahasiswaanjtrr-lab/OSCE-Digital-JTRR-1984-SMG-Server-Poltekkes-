@@ -1,6 +1,14 @@
 import * as XLSX from 'xlsx';
 import { ProdiConfig, ProdiId } from '../types/osce';
-import { formatIndonesianDate, isValidIsoDate } from './osceHelpers';
+import {
+  formatIndonesianDate,
+  formatMultiExamDatesFilenamePart,
+  formatMultiExamDatesLabel,
+  formatMultiSessionsFilenamePart,
+  formatMultiSessionsLabel,
+  normalizeExamDatesList,
+  normalizeSessionsList,
+} from './osceHelpers';
 
 export type QuestionDifficultyCategory = 'MUDAH' | 'SEDANG' | 'SUKAR' | 'BELUM_ADA_NILAI';
 
@@ -54,8 +62,10 @@ export interface ExportQuestionEvaluationParams {
   prodiId: ProdiId;
   config: ProdiConfig;
   rows: QuestionEvaluationRow[];
-  examDateFilter: string;
+  examDateFilter?: string;
+  examDatesFilter?: string[];
   sessionFilter?: number;
+  sessionsFilter?: number[];
 }
 
 const sanitizePart = (raw: string): string =>
@@ -78,43 +88,56 @@ export function formatDifficultyLabel(cat: QuestionDifficultyCategory): string {
   }
 }
 
-function buildEvaluationFileBase(params: {
-  prodiId: ProdiId;
-  examDateFilter: string;
-  sessionFilter?: number;
-}): string {
-  const datePart = isValidIsoDate(params.examDateFilter)
-    ? sanitizePart(params.examDateFilter)
-    : new Date().toISOString().slice(0, 10);
+function resolveEvaluationScope(params: ExportQuestionEvaluationParams) {
+  const dates = normalizeExamDatesList(
+    params.examDatesFilter && params.examDatesFilter.length > 0
+      ? params.examDatesFilter
+      : params.examDateFilter
+        ? [params.examDateFilter]
+        : []
+  );
+  const sessions = normalizeSessionsList(
+    params.sessionsFilter && params.sessionsFilter.length > 0
+      ? params.sessionsFilter
+      : typeof params.sessionFilter === 'number' && params.sessionFilter >= 1
+        ? [params.sessionFilter]
+        : []
+  );
+  return {
+    dates,
+    sessions,
+    scopeDateText: formatMultiExamDatesLabel(dates, 10),
+    scopeSessText: formatMultiSessionsLabel(sessions),
+    dateFilePart: sanitizePart(formatMultiExamDatesFilenamePart(dates)),
+    sessFilePart: formatMultiSessionsFilenamePart(sessions),
+  };
+}
+
+function buildEvaluationFileBase(params: ExportQuestionEvaluationParams): string {
+  const scope = resolveEvaluationScope(params);
   const prodiPart = params.prodiId === 'trp' ? 'TRP' : 'Radiologi';
-  const sessPart =
-    params.sessionFilter && params.sessionFilter > 0 ? `_Sesi${params.sessionFilter}` : '';
-  return `Laporan_Evaluasi_Soal_OSCE_${datePart}_${prodiPart}${sessPart}`;
+  return `Laporan_Evaluasi_Soal_OSCE_${scope.dateFilePart}_${prodiPart}${scope.sessFilePart}`;
 }
 
 function formatFullFeedbackBlock(feedbacks: QuestionFeedbackEntry[]): string {
-  if (!feedbacks.length) return 'Belum ada catatan/masukan penguji pada tanggal ini.';
+  if (!feedbacks.length) return 'Belum ada catatan/masukan penguji pada tanggal & sesi terpilih.';
   return feedbacks
     .map((fb, idx) => {
+      const dateText = fb.examDate ? formatIndonesianDate(fb.examDate) : '-';
       const sesiText = fb.sessionNumber ? `Sesi ${fb.sessionNumber}` : 'Sesi -';
       const studentMeta =
         fb.studentName || fb.studentNim
           ? ` | Peserta: ${fb.studentName || '-'} (${fb.studentNim || '-'})`
           : '';
       const extraNote = fb.notes ? ` [Catatan Tambahan: ${fb.notes}]` : '';
-      return `${idx + 1}. [${fb.examinerName || 'Dosen Penguji'} · ${sesiText}${studentMeta}] ${fb.feedback}${extraNote}`;
+      return `${idx + 1}. [${fb.examinerName || 'Dosen Penguji'} · ${dateText} · ${sesiText}${studentMeta}] ${fb.feedback}${extraNote}`;
     })
     .join('\n');
 }
 
 export function exportQuestionEvaluationExcel(params: ExportQuestionEvaluationParams): string {
-  const { prodiId, config, rows, examDateFilter, sessionFilter } = params;
-
-  const scopeDateText = isValidIsoDate(examDateFilter)
-    ? formatIndonesianDate(examDateFilter)
-    : 'Semua Tanggal';
-  const scopeSessText =
-    sessionFilter && sessionFilter > 0 ? `Sesi ${sessionFilter}` : 'Semua Sesi';
+  const { config, rows } = params;
+  const { scopeDateText, scopeSessText } = resolveEvaluationScope(params);
 
   // =========================================================================
   // SHEET 1: Ringkasan Evaluasi Soal Terpakai Pada Tanggal Terpilih
@@ -142,10 +165,10 @@ export function exportQuestionEvaluationExcel(params: ExportQuestionEvaluationPa
 
   const summaryRows: Array<Array<string | number>> = [
     [
-      `LAPORAN HASIL EVALUASI SOAL OSCE — ${config.name.toUpperCase()} — TANGGAL ${scopeDateText.toUpperCase()}`,
+      `LAPORAN HASIL EVALUASI SOAL OSCE — ${config.name.toUpperCase()} — TANGGAL ${scopeDateText.toUpperCase()} (${scopeSessText.toUpperCase()})`,
     ],
     [
-      `Tanggal Ujian: ${scopeDateText} | Sesi: ${scopeSessText} | Passing Grade ≥ ${config.passingGrade} | Hanya Menampilkan Soal yang Digunakan/Diujikan pada Tanggal Terpilih | Dicetak: ${new Date().toLocaleString('id-ID')}`,
+      `Tanggal Ujian: ${scopeDateText} | Sesi: ${scopeSessText} | Cakupan Stase: Semua Stase Aktif | Passing Grade ≥ ${config.passingGrade} | Hanya Menampilkan Soal yang Digunakan/Diujikan pada Tanggal & Sesi Terpilih | Dicetak: ${new Date().toLocaleString('id-ID')}`,
     ],
     [],
     summaryHeaders,
@@ -274,7 +297,7 @@ export function exportQuestionEvaluationExcel(params: ExportQuestionEvaluationPa
   ];
   XLSX.utils.book_append_sheet(wb, wsFeedback, 'Catatan Penguji (Utuh)');
 
-  const filename = `${buildEvaluationFileBase({ prodiId, examDateFilter, sessionFilter })}.xlsx`;
+  const filename = `${buildEvaluationFileBase(params)}.xlsx`;
   XLSX.writeFile(wb, filename);
   return filename;
 }
@@ -288,12 +311,8 @@ function escapeCsvCell(val: string | number): string {
 }
 
 export function exportQuestionEvaluationCsv(params: ExportQuestionEvaluationParams): string {
-  const { prodiId, config, rows, examDateFilter, sessionFilter } = params;
-  const scopeDateText = isValidIsoDate(examDateFilter)
-    ? formatIndonesianDate(examDateFilter)
-    : 'Semua Tanggal';
-  const scopeSessText =
-    sessionFilter && sessionFilter > 0 ? `Sesi ${sessionFilter}` : 'Semua Sesi';
+  const { config, rows } = params;
+  const { scopeDateText, scopeSessText } = resolveEvaluationScope(params);
 
   const headers = [
     'No',
@@ -322,10 +341,10 @@ export function exportQuestionEvaluationCsv(params: ExportQuestionEvaluationPara
 
   const lines: string[] = [
     escapeCsvCell(
-      `LAPORAN HASIL EVALUASI SOAL OSCE — ${config.name.toUpperCase()} — TANGGAL ${scopeDateText.toUpperCase()}`
+      `LAPORAN HASIL EVALUASI SOAL OSCE — ${config.name.toUpperCase()} — TANGGAL ${scopeDateText.toUpperCase()} (${scopeSessText.toUpperCase()})`
     ),
     escapeCsvCell(
-      `Tanggal Ujian: ${scopeDateText} | ${scopeSessText} | Passing Grade >= ${config.passingGrade} | Hanya Soal Terpakai pada Tanggal Terpilih`
+      `Tanggal Ujian: ${scopeDateText} | Sesi: ${scopeSessText} | Cakupan Stase: Semua Stase Aktif | Passing Grade >= ${config.passingGrade} | Hanya Soal Terpakai pada Tanggal & Sesi Terpilih`
     ),
     '',
     headers.map(escapeCsvCell).join(','),
@@ -397,7 +416,7 @@ export function exportQuestionEvaluationCsv(params: ExportQuestionEvaluationPara
   }
 
   const csvContent = '\uFEFF' + lines.join('\r\n');
-  const filename = `${buildEvaluationFileBase({ prodiId, examDateFilter, sessionFilter })}.csv`;
+  const filename = `${buildEvaluationFileBase(params)}.csv`;
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

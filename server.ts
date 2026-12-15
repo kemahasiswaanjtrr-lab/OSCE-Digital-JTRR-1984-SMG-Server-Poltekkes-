@@ -49,6 +49,10 @@ import {
   extractExamTitleFromQuestion,
   extractSessionFromDaySession,
   formatExamScheduleLabel,
+  formatMultiExamDatesFilenamePart,
+  formatMultiExamDatesLabel,
+  formatMultiSessionsFilenamePart,
+  formatMultiSessionsLabel,
   getAttendanceShortLabel,
   getEffectiveStationDivisor,
   getItemExamDate,
@@ -59,9 +63,11 @@ import {
   matchesExamSchedule,
   normalizeActiveAspects,
   normalizeEnabledSessions,
+  normalizeExamDatesList,
   normalizeProdiId,
   normalizeQuestionPackage,
   normalizeSessionNumber,
+  normalizeSessionsList,
   parseFlexibleExamDate,
   parseFlexibleSessionNumber,
   parseGroupedStudentRows,
@@ -6237,10 +6243,10 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
   const prodiId = (req.query.prodiId as ProdiId) || 'radiologi';
   const daySession = String(req.query.daySession || 'ALL');
   const groupId = String(req.query.groupId || 'ALL');
-  const rawExamDate = String(req.query.examDate || '').trim();
-  const examDateFilter = isValidIsoDate(rawExamDate) ? rawExamDate : '';
-  const rawSession = Number(req.query.session || 0);
-  const sessionFilter = Number.isInteger(rawSession) && rawSession >= 1 ? rawSession : 0;
+  const rawExamDates = String(req.query.examDates || req.query.examDate || '').trim();
+  const selectedDates = normalizeExamDatesList(rawExamDates);
+  const rawSessions = String(req.query.sessions || req.query.session || '').trim();
+  const selectedSessions = normalizeSessionsList(rawSessions);
   const format = String(req.query.format || 'xlsx').toLowerCase() === 'csv' ? 'csv' : 'xlsx';
 
   if (prodiId !== 'radiologi' && prodiId !== 'trp') {
@@ -6257,13 +6263,13 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
     .filter((s) => (daySession === 'ALL' ? true : s.daySession === daySession))
     .filter((s) => (groupId === 'ALL' ? true : s.groupId === groupId))
     .filter((s) => {
-      if (!examDateFilter && sessionFilter === 0) return true;
+      if (selectedDates.length === 0 && selectedSessions.length === 0) return true;
       const grp = groupMap.get(s.groupId);
       const itemDate =
         getItemExamDate(s, '') || (grp ? getItemExamDate(grp, '') : '') || fallbackDate;
       const itemSession = getItemSessionNumber(s, grp ? getItemSessionNumber(grp, 1) : 1);
-      if (examDateFilter && itemDate !== examDateFilter) return false;
-      if (sessionFilter > 0 && itemSession !== sessionFilter) return false;
+      if (selectedDates.length > 0 && !selectedDates.includes(itemDate)) return false;
+      if (selectedSessions.length > 0 && !selectedSessions.includes(itemSession)) return false;
       return true;
     })
     .sort((a, b) => {
@@ -6280,47 +6286,36 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
       return a.orderInGroup - b.orderInGroup || a.nim.localeCompare(b.nim, 'id', { numeric: true });
     });
 
-  // Restrict scores strictly to the selected exam date if filtered
-  const relevantScores = examDateFilter
-    ? store.scores.filter((sc) => {
-        if (sc.prodiId !== prodiId) return false;
-        const scDate = sc.examDate && isValidIsoDate(sc.examDate) ? sc.examDate : '';
-        if (scDate) return scDate === examDateFilter;
-        const stu = filteredStudents.find((s) => s.id === sc.studentId);
-        return Boolean(stu);
-      })
-    : store.scores.filter((sc) => sc.prodiId === prodiId);
+  const filteredStudentIdSet = new Set(filteredStudents.map((s) => s.id));
+
+  // Restrict scores strictly to the selected dates & sessions (automatically covering ALL active stations)
+  const relevantScores = store.scores.filter((sc) => {
+    if (sc.prodiId !== prodiId) return false;
+    const scDate = sc.examDate && isValidIsoDate(sc.examDate) ? sc.examDate : '';
+    if (selectedDates.length > 0) {
+      if (scDate && !selectedDates.includes(scDate)) return false;
+      if (!scDate && !filteredStudentIdSet.has(sc.studentId)) return false;
+    }
+    if (selectedSessions.length > 0) {
+      if (typeof sc.sessionNumber === 'number' && sc.sessionNumber >= 1) {
+        if (!selectedSessions.includes(sc.sessionNumber)) return false;
+      } else if (!filteredStudentIdSet.has(sc.studentId)) {
+        return false;
+      }
+    }
+    return true;
+  });
 
   const recaps = filteredStudents.map((st) =>
     evaluateStudentGraduation(st, groupMap.get(st.groupId)?.name || '-', config, relevantScores)
   );
 
-  const formatDateIndo = (iso: string): string => {
-    if (!isValidIsoDate(iso)) return 'Semua Tanggal';
-    const [y, m, d] = iso.split('-').map(Number);
-    const months = [
-      'Januari',
-      'Februari',
-      'Maret',
-      'April',
-      'Mei',
-      'Juni',
-      'Juli',
-      'Agustus',
-      'September',
-      'Oktober',
-      'November',
-      'Desember',
-    ];
-    return `${String(d).padStart(2, '0')} ${months[(m || 1) - 1] || m} ${y}`;
-  };
-
-  const dateLabel = examDateFilter ? formatDateIndo(examDateFilter) : 'Semua Tanggal';
-  const sessionLabel = sessionFilter > 0 ? `Sesi ${sessionFilter}` : 'Semua Sesi';
+  const dateLabel = formatMultiExamDatesLabel(selectedDates, 10);
+  const sessionLabel = formatMultiSessionsLabel(selectedSessions);
   const groupObj = groupId !== 'ALL' ? groupMap.get(groupId) : null;
-  const datePart = examDateFilter || getTodayIsoDate();
+  const datePart = formatMultiExamDatesFilenamePart(selectedDates);
   const prodiPart = prodiId === 'trp' ? 'TRP' : 'Radiologi';
-  const sessPart = sessionFilter > 0 ? `_Sesi${sessionFilter}` : '';
+  const sessPart = formatMultiSessionsFilenamePart(selectedSessions);
   const groupPart = groupObj ? `_${groupObj.name.replace(/[^a-zA-Z0-9_-]+/g, '_')}` : '';
 
   const stationHeaders = config.stations.flatMap((s) => [
@@ -6348,7 +6343,7 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
     const stuDate =
       getItemExamDate(rec.student, '') ||
       (grp ? getItemExamDate(grp, '') : '') ||
-      examDateFilter ||
+      selectedDates[0] ||
       '-';
     const stationValues = config.stations.flatMap((st) => {
       const sc = rec.stationScores[st.id];
@@ -6386,8 +6381,12 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
       return s;
     };
     const csvLines: string[] = [
-      escapeCsv(`LAPORAN NILAI MAHASISWA OSCE — ${config.name.toUpperCase()} — TANGGAL ${dateLabel.toUpperCase()}`),
-      escapeCsv(`Filter: Tanggal ${dateLabel} | ${sessionLabel}${groupObj ? ` | Kelompok ${groupObj.name}` : ''}`),
+      escapeCsv(
+        `LAPORAN NILAI MAHASISWA OSCE — ${config.name.toUpperCase()} — TANGGAL ${dateLabel.toUpperCase()} — ${sessionLabel.toUpperCase()}`
+      ),
+      escapeCsv(
+        `Tanggal Ujian Terpilih: ${dateLabel} | Sesi Terpilih: ${sessionLabel} | Cakupan Stase: Semua Stase Aktif (${config.stations.length} Stase)${groupObj ? ` | Kelompok: ${groupObj.name}` : ''}`
+      ),
       '',
       headers.map(escapeCsv).join(','),
       ...rowsData.map((r) => r.map(escapeCsv).join(',')),
@@ -6407,12 +6406,12 @@ app.get('/api/admin/export/recap', requireAuth, requireAdmin, async (req, res) =
   const totalCols = headers.length;
   sheet.mergeCells(1, 1, 1, totalCols);
   sheet.getCell('A1').value =
-    `LAPORAN NILAI MAHASISWA OSCE — ${config.name.toUpperCase()} — TANGGAL ${dateLabel.toUpperCase()}`;
+    `LAPORAN NILAI MAHASISWA OSCE — ${config.name.toUpperCase()} — TANGGAL ${dateLabel.toUpperCase()} (${sessionLabel.toUpperCase()})`;
   sheet.getCell('A1').font = { size: 13, bold: true, color: { argb: 'FF0F172A' } };
 
   sheet.mergeCells(2, 1, 2, totalCols);
   sheet.getCell('A2').value =
-    `Tanggal Ujian: ${dateLabel} | Sesi: ${sessionLabel}${groupObj ? ` | Kelompok: ${groupObj.name}` : ''} | Ketentuan Kelulusan: Minimal ${config.minPassStations}/${config.stations.length} stase (PG ≥ ${config.passingGrade}) & Rata-rata ≥ ${config.passingGrade} | Global Rating: S=4, L=3, B=2, TL=1`;
+    `Tanggal Ujian: ${dateLabel} | Sesi: ${sessionLabel} | Cakupan: Semua Stase Aktif (${config.stations.length} Stase)${groupObj ? ` | Kelompok: ${groupObj.name}` : ''} | Ketentuan Lulus: Min. ${config.minPassStations}/${config.stations.length} stase (PG ≥ ${config.passingGrade}) & Rata-rata ≥ ${config.passingGrade} | Global Rating: S=4, L=3, B=2, TL=1`;
   sheet.getCell('A2').font = { size: 10, italic: true, color: { argb: 'FF475569' } };
 
   sheet.getRow(4).values = headers;

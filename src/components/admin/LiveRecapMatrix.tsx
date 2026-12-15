@@ -1,0 +1,1178 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowRight,
+  Bell,
+  Calendar,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  RefreshCw,
+  Search,
+  Trash2,
+  UserMinus,
+  XCircle,
+} from 'lucide-react';
+import {
+  EXAM_SESSION_NUMBERS,
+  Group,
+  ParticipantNotification,
+  ProdiConfig,
+  ProdiId,
+  ScoreRecord,
+  Student,
+} from '../../types/osce';
+import {
+  compareGroupsChronologically,
+  evaluateStudentGraduation,
+  formatIndonesianDate,
+  getAttendanceShortLabel,
+  getItemExamDate,
+  isValidIsoDate,
+  matchesExamSchedule,
+  sortGroupsChronologically,
+} from '../../utils/osceHelpers';
+import { exportRecapPdfByGroup } from '../../utils/exportRecapPdf';
+import { exportOsceBackupExcel } from '../../utils/exportBackupExcel';
+import {
+  clearScoreFeedbackInPocketBase,
+  fetchFilteredScoresOnceFromPocketBase,
+  hardDeleteScoresInPocketBase,
+} from '../../services/pocketbaseSync';
+import { ScoreSummaryDashboard } from './ScoreSummaryDashboard';
+import { HardDeleteConfirmModal } from './HardDeleteConfirmModal';
+
+interface LiveRecapMatrixProps {
+  configs: Record<ProdiId, ProdiConfig>;
+  students: Student[];
+  groups: Group[];
+  scores: ScoreRecord[];
+  notifications: ParticipantNotification[];
+  prodiId: ProdiId;
+  token: string;
+  controlledExamDate?: string;
+  controlledSession?: number;
+  isScheduleControlled?: boolean;
+  onRefreshState?: () => Promise<void>;
+  onOpenEvaluationReport?: () => void;
+}
+
+export const LiveRecapMatrix: React.FC<LiveRecapMatrixProps> = ({
+  configs,
+  students,
+  groups,
+  scores,
+  notifications,
+  prodiId,
+  token,
+  controlledExamDate,
+  controlledSession,
+  isScheduleControlled = false,
+  onRefreshState,
+  onOpenEvaluationReport,
+}) => {
+  const [localExamDate, setLocalExamDate] = useState('');
+  const [localSession, setLocalSession] = useState<number>(0);
+  const [groupId, setGroupId] = useState('ALL');
+  const [search, setSearch] = useState('');
+  const [downloadingFormat, setDownloadingFormat] = useState<'xlsx' | 'csv' | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [loadingRecap, setLoadingRecap] = useState(false);
+  const [cloudScoresOverride, setCloudScoresOverride] = useState<ScoreRecord[] | null>(null);
+  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
+  const [deleting, setDeleting] = useState(false);
+  const [actionBanner, setActionBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+  const [deleteDialog, setDeleteDialog] = useState<{
+    kind: 'single-score' | 'student-scores' | 'selected-students' | 'session-scores' | 'feedback';
+    title: string;
+    description: string;
+    itemLabel: string;
+    targetScores: ScoreRecord[];
+    targetStudents: Student[];
+    scopeLabel: string;
+    scopeTag?: string;
+    requireBackup: boolean;
+  } | null>(null);
+
+  const config = configs[prodiId];
+
+  // Collect all distinct recorded exam dates for quick date picker chips
+  const availableExamDates = useMemo(() => {
+    const set = new Set<string>();
+    if (isValidIsoDate(config.activeExamDate)) set.add(String(config.activeExamDate).trim());
+    if (isValidIsoDate(config.examDate)) set.add(String(config.examDate).trim());
+    for (const g of groups) {
+      if (g.prodiId !== prodiId) continue;
+      const d = getItemExamDate(g, '');
+      if (isValidIsoDate(d)) set.add(d);
+    }
+    for (const s of students) {
+      if (s.prodiId !== prodiId) continue;
+      const d = getItemExamDate(s, '');
+      if (isValidIsoDate(d)) set.add(d);
+    }
+    for (const sc of scores) {
+      if (sc.prodiId !== prodiId) continue;
+      if (isValidIsoDate(sc.examDate)) set.add(String(sc.examDate).trim());
+    }
+    return Array.from(set).sort((a, b) => (a < b ? 1 : -1));
+  }, [config.activeExamDate, config.examDate, groups, students, scores, prodiId]);
+
+  // Sync default exam date when switching prodi or when controlled schedule changes
+  useEffect(() => {
+    const preferredDate =
+      (isValidIsoDate(controlledExamDate) ? String(controlledExamDate).trim() : '') ||
+      (isValidIsoDate(config.activeExamDate) ? String(config.activeExamDate).trim() : '') ||
+      availableExamDates[0] ||
+      '';
+    setLocalExamDate(preferredDate);
+    setLocalSession(
+      isScheduleControlled && typeof controlledSession === 'number' ? controlledSession : 0
+    );
+    setGroupId('ALL');
+    setCloudScoresOverride(null);
+    setSelectedStudentIds([]);
+    setDeleteDialog(null);
+    setActionBanner(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prodiId, controlledExamDate, controlledSession, isScheduleControlled]);
+
+  // Auto-populate if localExamDate is empty and dates appear after initial load
+  useEffect(() => {
+    if (!localExamDate && availableExamDates.length > 0) {
+      setLocalExamDate(availableExamDates[0]);
+    }
+  }, [localExamDate, availableExamDates]);
+
+  const effectiveExamDate = localExamDate;
+  const effectiveSession = localSession;
+
+  useEffect(() => {
+    setGroupId('ALL');
+  }, [effectiveExamDate, effectiveSession]);
+
+  const prodiGroups = useMemo(() => {
+    const fallbackDate = isValidIsoDate(config.examDate) ? config.examDate! : '';
+    return sortGroupsChronologically(
+      groups
+        .filter((g) => g.prodiId === prodiId)
+        .filter((g) => matchesExamSchedule(g, effectiveExamDate, effectiveSession)),
+      fallbackDate
+    );
+  }, [groups, prodiId, effectiveExamDate, effectiveSession, config.examDate]);
+
+  const scheduleLabel = useMemo(() => {
+    const parts: string[] = [];
+    if (isValidIsoDate(effectiveExamDate)) {
+      parts.push(formatIndonesianDate(effectiveExamDate));
+    }
+    if (effectiveSession > 0) {
+      parts.push(`Sesi ${effectiveSession}`);
+    }
+    return parts.length > 0 ? parts.join(' - ') : 'ALL';
+  }, [effectiveExamDate, effectiveSession]);
+
+  const groupMap = useMemo(() => {
+    const m = new Map<string, Group>();
+    for (const g of groups) m.set(g.id, g);
+    return m;
+  }, [groups]);
+
+  const scheduleStudents = useMemo(
+    () =>
+      students
+        .filter((s) => s.prodiId === prodiId)
+        .filter((s) => matchesExamSchedule(s, effectiveExamDate, effectiveSession)),
+    [students, prodiId, effectiveExamDate, effectiveSession]
+  );
+
+  const filteredStudents = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const fallbackDate = isValidIsoDate(config.examDate) ? config.examDate! : '';
+    return scheduleStudents
+      .filter((s) => (groupId === 'ALL' ? true : s.groupId === groupId))
+      .filter((s) =>
+        q ? s.nim.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) : true
+      )
+      .sort((a, b) => {
+        const grpA = groupMap.get(a.groupId);
+        const grpB = groupMap.get(b.groupId);
+        if (grpA && grpB) {
+          const gCmp = compareGroupsChronologically(grpA, grpB, fallbackDate);
+          if (gCmp !== 0) return gCmp;
+        } else if (grpA && !grpB) {
+          return -1;
+        } else if (!grpA && grpB) {
+          return 1;
+        }
+        return a.orderInGroup - b.orderInGroup || a.nim.localeCompare(b.nim, 'id', { numeric: true });
+      });
+  }, [scheduleStudents, groupId, search, groupMap, config.examDate]);
+
+  const effectiveScores = useMemo(() => {
+    if (!cloudScoresOverride) return scores;
+    const byKey = new Map<string, ScoreRecord>();
+    for (const sc of scores) {
+      byKey.set(`${sc.prodiId}::${sc.studentId}::${sc.stationId}`, sc);
+    }
+    for (const sc of cloudScoresOverride) {
+      const key = `${sc.prodiId}::${sc.studentId}::${sc.stationId}`;
+      const existing = byKey.get(key);
+      if (
+        !existing ||
+        (sc.updatedAt && (!existing.updatedAt || sc.updatedAt > existing.updatedAt))
+      ) {
+        byKey.set(key, sc);
+      }
+    }
+    return Array.from(byKey.values());
+  }, [scores, cloudScoresOverride]);
+
+  const recaps = useMemo(() => {
+    return filteredStudents.map((s) =>
+      evaluateStudentGraduation(s, groupMap.get(s.groupId)?.name || '-', config, effectiveScores)
+    );
+  }, [filteredStudents, groupMap, config, effectiveScores]);
+
+  const selectedGroupLabel = useMemo(() => {
+    if (groupId !== 'ALL') {
+      const g = groupMap.get(groupId);
+      return g ? `${g.name} (${g.daySession})` : 'Kelompok Terpilih';
+    }
+    return scheduleLabel === 'ALL' ? 'Semua Kelompok' : `Semua Kelompok · ${scheduleLabel}`;
+  }, [groupId, groupMap, scheduleLabel]);
+
+  const summary = useMemo(() => {
+    const total = recaps.length;
+    const kompeten = recaps.filter((r) => r.status === 'KOMPETEN').length;
+    const tidakKompeten = recaps.filter((r) => r.status === 'TIDAK KOMPETEN').length;
+    const tidakHadir = recaps.filter((r) => r.status === 'TIDAK HADIR').length;
+    const proses = recaps.filter((r) => r.status === 'PROSES').length;
+    return { total, kompeten, tidakKompeten, tidakHadir, proses };
+  }, [recaps]);
+
+  const scheduleStudentIdSet = useMemo(
+    () => new Set(scheduleStudents.map((s) => s.id)),
+    [scheduleStudents]
+  );
+
+  const hasScheduleFilter =
+    isValidIsoDate(effectiveExamDate) ||
+    (typeof effectiveSession === 'number' && effectiveSession > 0);
+
+  const prodiNotifications = useMemo(
+    () =>
+      notifications
+        .filter((n) => n.prodiId === prodiId)
+        .filter((n) => (!hasScheduleFilter ? true : scheduleStudentIdSet.has(n.studentId)))
+        .slice(0, 20),
+    [notifications, prodiId, hasScheduleFilter, scheduleStudentIdSet]
+  );
+
+  const questionFeedbacks = useMemo(() => {
+    const stationMap = new Map(config.stations.map((s) => [s.id, s]));
+    return effectiveScores
+      .filter((sc) => sc.prodiId === prodiId && sc.questionFeedback && sc.questionFeedback.trim())
+      .filter((sc) => (!hasScheduleFilter ? true : scheduleStudentIdSet.has(sc.studentId)))
+      .map((sc) => {
+        const st = stationMap.get(sc.stationId);
+        return {
+          id: sc.id,
+          stationLabel: st ? `Stase ${st.order}: ${st.name}` : sc.stationId,
+          examinerName: sc.examinerName,
+          feedback: sc.questionFeedback.trim(),
+          updatedAt: sc.updatedAt,
+        };
+      })
+      .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+      .slice(0, 20);
+  }, [effectiveScores, prodiId, config.stations, hasScheduleFilter, scheduleStudentIdSet]);
+
+  const hasSelectedExamDate = isValidIsoDate(effectiveExamDate);
+
+  const handleDownloadRecap = async (format: 'xlsx' | 'csv') => {
+    if (!hasSelectedExamDate) {
+      setActionBanner({
+        type: 'err',
+        text: 'Pilih Tanggal Ujian terlebih dahulu sebelum mengunduh Laporan Nilai Mahasiswa.',
+      });
+      return;
+    }
+    setDownloadingFormat(format);
+    setActionBanner(null);
+    try {
+      const params = new URLSearchParams({
+        prodiId,
+        daySession: 'ALL',
+        groupId,
+        examDate: effectiveExamDate,
+        format,
+      });
+      if (effectiveSession > 0) {
+        params.set('session', String(effectiveSession));
+      }
+      const res = await fetch(`/api/admin/export/recap?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        setActionBanner({
+          type: 'err',
+          text: `Gagal mengunduh Laporan Nilai Mahasiswa (.${format}).`,
+        });
+        return;
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get('Content-Disposition') || '';
+      const matchedName = cd.match(/filename="?([^";]+)"?/i)?.[1];
+      const prodiPart = prodiId === 'trp' ? 'TRP' : 'Radiologi';
+      const sessPart = effectiveSession > 0 ? `_Sesi${effectiveSession}` : '';
+      const fallbackName = `Laporan_Nilai_OSCE_${effectiveExamDate}_${prodiPart}${sessPart}.${format}`;
+      const downloadName = matchedName || fallbackName;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = downloadName;
+      a.click();
+      URL.revokeObjectURL(url);
+      setActionBanner({
+        type: 'ok',
+        text: `Berhasil mengunduh ${downloadName} (Tanggal Ujian: ${formatIndonesianDate(effectiveExamDate)}).`,
+      });
+    } finally {
+      setDownloadingFormat(null);
+    }
+  };
+
+  const handleExportPdf = () => {
+    if (!hasSelectedExamDate) {
+      setActionBanner({
+        type: 'err',
+        text: 'Pilih Tanggal Ujian terlebih dahulu sebelum mengunduh Laporan Nilai Mahasiswa (PDF).',
+      });
+      return;
+    }
+    if (recaps.length === 0) return;
+    setExportingPdf(true);
+    setActionBanner(null);
+    try {
+      const fileName = exportRecapPdfByGroup({
+        config,
+        recaps,
+        groups: prodiGroups,
+        selectedGroupId: groupId,
+        daySessionLabel: scheduleLabel,
+        examDateFilter: effectiveExamDate,
+        sessionFilter: effectiveSession,
+      });
+      setActionBanner({
+        type: 'ok',
+        text: `Berhasil mengunduh ${fileName} (Tanggal Ujian: ${formatIndonesianDate(effectiveExamDate)}).`,
+      });
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleManualRefreshRecap = async () => {
+    setLoadingRecap(true);
+    setActionBanner(null);
+    try {
+      const [cloudRes] = await Promise.all([
+        fetchFilteredScoresOnceFromPocketBase({
+          prodiId,
+          examDate: isValidIsoDate(effectiveExamDate) ? effectiveExamDate : undefined,
+          sessionNumber: effectiveSession > 0 ? effectiveSession : undefined,
+          preferCache: false,
+        }),
+        onRefreshState ? onRefreshState().catch(() => {}) : Promise.resolve(),
+      ]);
+      setCloudScoresOverride(cloudRes.scores);
+      setActionBanner({
+        type: 'ok',
+        text: `Rekap nilai berhasil dimuat (${cloudRes.scores.length} rekaman nilai dari PocketBase untuk ${config.shortName}).`,
+      });
+    } catch {
+      setActionBanner({
+        type: 'err',
+        text: 'Gagal memuat rekap nilai dari PocketBase. Menampilkan data terakhir yang tersimpan.',
+      });
+    } finally {
+      setLoadingRecap(false);
+    }
+  };
+
+  const filteredStudentIdSet = useMemo(
+    () => new Set(filteredStudents.map((s) => s.id)),
+    [filteredStudents]
+  );
+
+  const visibleScores = useMemo(
+    () => effectiveScores.filter((sc) => sc.prodiId === prodiId && filteredStudentIdSet.has(sc.studentId)),
+    [effectiveScores, prodiId, filteredStudentIdSet]
+  );
+
+  const toggleSelectStudent = (studentId: string) => {
+    setSelectedStudentIds((prev) =>
+      prev.includes(studentId) ? prev.filter((id) => id !== studentId) : [...prev, studentId]
+    );
+  };
+
+  const toggleSelectAllVisible = () => {
+    const visibleIds = filteredStudents.map((s) => s.id);
+    const allSelected =
+      visibleIds.length > 0 && visibleIds.every((id) => selectedStudentIds.includes(id));
+    if (allSelected) {
+      setSelectedStudentIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedStudentIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
+  const handleRequestDeleteSingleScore = (student: Student, stationName: string, sc: ScoreRecord) => {
+    setDeleteDialog({
+      kind: 'single-score',
+      title: 'Hapus Nilai Stase Secara Permanen',
+      description:
+        'Rekaman nilai stase ini beserta notifikasi terkait akan dihapus permanen dari PocketBase. Anda disarankan mengunduh backup Excel terlebih dahulu.',
+      itemLabel: `${student.name} (${student.nim}) — ${stationName} (Skor: ${sc.finalScore})`,
+      targetScores: [sc],
+      targetStudents: [student],
+      scopeLabel: scheduleLabel === 'ALL' ? config.shortName : scheduleLabel,
+      scopeTag: `${student.nim}_${stationName.slice(0, 12)}`,
+      requireBackup: true,
+    });
+  };
+
+  const handleRequestDeleteStudentScores = (student: Student) => {
+    const stScores = effectiveScores.filter(
+      (sc) => sc.prodiId === prodiId && sc.studentId === student.id
+    );
+    if (stScores.length === 0) return;
+    setDeleteDialog({
+      kind: 'student-scores',
+      title: 'Hapus Seluruh Nilai Mahasiswa Permanen',
+      description:
+        'Seluruh rekaman nilai stase milik mahasiswa ini akan dihapus permanen dari PocketBase.',
+      itemLabel: `${student.name} (NIM: ${student.nim}) — ${stScores.length} Rekaman Nilai`,
+      targetScores: stScores,
+      targetStudents: [student],
+      scopeLabel: scheduleLabel === 'ALL' ? config.shortName : scheduleLabel,
+      scopeTag: student.nim,
+      requireBackup: true,
+    });
+  };
+
+  const handleRequestDeleteSelectedStudentsScores = () => {
+    const pickedStudents = filteredStudents.filter((s) => selectedStudentIds.includes(s.id));
+    const pickedIdSet = new Set(pickedStudents.map((s) => s.id));
+    const pickedScores = effectiveScores.filter(
+      (sc) => sc.prodiId === prodiId && pickedIdSet.has(sc.studentId)
+    );
+    if (pickedScores.length === 0) {
+      setActionBanner({
+        type: 'err',
+        text: 'Mahasiswa terpilih belum memiliki rekaman nilai yang tersimpan.',
+      });
+      return;
+    }
+    setDeleteDialog({
+      kind: 'selected-students',
+      title: 'Kosongkan Data Nilai Terpilih',
+      description:
+        'Seluruh rekaman nilai ujian dari peserta yang dicentang akan dihapus permanen dari PocketBase.',
+      itemLabel: `${pickedStudents.length} Peserta Terpilih (${pickedScores.length} Rekaman Nilai)`,
+      targetScores: pickedScores,
+      targetStudents: pickedStudents,
+      scopeLabel: `${config.shortName} · Pilihan KOC`,
+      scopeTag: `${pickedStudents.length}Peserta`,
+      requireBackup: true,
+    });
+  };
+
+  const handleRequestDeleteScoresByDateSession = () => {
+    if (visibleScores.length === 0) return;
+    const scopeText =
+      scheduleLabel === 'ALL'
+        ? `${config.shortName} · ${selectedGroupLabel}`
+        : `${config.shortName} · ${scheduleLabel}`;
+    setDeleteDialog({
+      kind: 'session-scores',
+      title: 'Hapus Rekap Nilai per Tanggal / Sesi',
+      description:
+        'Seluruh rekaman nilai dan notifikasi pada filter Tanggal, Sesi, dan Kelompok ini akan dibersihkan secara permanen dari PocketBase.',
+      itemLabel: `${scopeText} (${visibleScores.length} Rekaman Nilai)`,
+      targetScores: visibleScores,
+      targetStudents: filteredStudents,
+      scopeLabel: scopeText,
+      requireBackup: true,
+    });
+  };
+
+  const handleRequestDeleteFeedback = (scoreId: string, stationLabel: string, examinerName: string) => {
+    const sc = effectiveScores.find((item) => item.id === scoreId);
+    if (!sc) return;
+    const st = students.find((s) => s.id === sc.studentId);
+    setDeleteDialog({
+      kind: 'feedback',
+      title: 'Hapus Umpan Balik Evaluasi Soal',
+      description:
+        'Catatan umpan balik evaluasi soal dari dosen penguji ini akan dihapus dari PocketBase tanpa menghapus skor ujian peserta.',
+      itemLabel: `${stationLabel} · ${examinerName}`,
+      targetScores: [sc],
+      targetStudents: st ? [st] : [],
+      scopeLabel: config.shortName,
+      requireBackup: false,
+    });
+  };
+
+  const handleDownloadModalBackup = (): string => {
+    if (!deleteDialog) return '';
+    return exportOsceBackupExcel({
+      prodiId,
+      config,
+      students: deleteDialog.targetStudents.length > 0 ? deleteDialog.targetStudents : filteredStudents,
+      groups: prodiGroups.length > 0 ? prodiGroups : groups.filter((g) => g.prodiId === prodiId),
+      scores: deleteDialog.targetScores,
+      examDateLabel: isValidIsoDate(effectiveExamDate) ? effectiveExamDate : 'ALL',
+      sessionLabel: effectiveSession > 0 ? effectiveSession : 'ALL',
+      scopeTag: deleteDialog.scopeTag,
+    });
+  };
+
+  const executeConfirmDelete = async ({ backupDownloaded }: { backupDownloaded: boolean }) => {
+    if (!deleteDialog) return;
+    setDeleting(true);
+    setActionBanner(null);
+    try {
+      if (deleteDialog.kind === 'feedback') {
+        const targetScore = deleteDialog.targetScores[0];
+        if (targetScore) {
+          const res = await fetch(`/api/admin/scores/${targetScore.id}?feedbackOnly=true`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (!res.ok) throw new Error('Gagal menghapus evaluasi soal.');
+          await clearScoreFeedbackInPocketBase({
+            score: targetScore,
+            student: students.find((s) => s.id === targetScore.studentId),
+            group: groupMap.get(targetScore.groupId),
+            prodiConfig: config,
+          });
+        }
+      } else if (deleteDialog.kind === 'single-score') {
+        const targetScore = deleteDialog.targetScores[0];
+        if (targetScore) {
+          const res = await fetch(`/api/admin/scores/${targetScore.id}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal menghapus nilai.');
+          await hardDeleteScoresInPocketBase({
+            scores: data.deletedScores?.length ? data.deletedScores : [targetScore],
+            notificationIds: data.deletedNotificationIds || [],
+            students,
+            groups,
+            prodiConfig: config,
+          });
+        }
+      } else {
+        const scoreIds = deleteDialog.targetScores.map((sc) => sc.id);
+        const res = await fetch('/api/admin/scores/bulk-delete', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            prodiId,
+            scoreIds,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Gagal menghapus rekaman nilai.');
+        await hardDeleteScoresInPocketBase({
+          scores: data.deletedScores?.length ? data.deletedScores : deleteDialog.targetScores,
+          notificationIds: data.deletedNotificationIds || [],
+          students,
+          groups,
+          prodiConfig: config,
+        });
+        if (deleteDialog.kind === 'selected-students') {
+          setSelectedStudentIds([]);
+        }
+      }
+
+      const deletedIdSet = new Set(deleteDialog.targetScores.map((sc) => sc.id));
+      setCloudScoresOverride((prev) => {
+        if (!prev) return prev;
+        if (deleteDialog.kind === 'feedback') {
+          return prev.map((sc) =>
+            deletedIdSet.has(sc.id) ? { ...sc, questionFeedback: '' } : sc
+          );
+        }
+        return prev.filter((sc) => !deletedIdSet.has(sc.id));
+      });
+      setDeleteDialog(null);
+      setActionBanner({
+        type: 'ok',
+        text: backupDownloaded
+          ? 'Backup Excel tersimpan & data sesi berhasil dibersihkan dari PocketBase.'
+          : 'Data berhasil dihapus permanen dari PocketBase.',
+      });
+      if (onRefreshState) {
+        await onRefreshState();
+      }
+    } catch (err) {
+      setActionBanner({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menghapus data dari PocketBase.',
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Panel Ekspor Laporan Nilai Mahasiswa */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2 py-0.5 rounded bg-teal-700 text-white text-[10px] font-bold uppercase tracking-wider">
+                Menu Laporan 1
+              </span>
+              <h2 className="text-lg font-bold text-slate-900">Laporan Nilai Mahasiswa</h2>
+              <span className="px-2.5 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-xs font-bold text-teal-800">
+                {config.name}
+              </span>
+            </div>
+            <p className="text-sm text-slate-500 mt-1">
+              Rekapitulasi nilai stase, global rating, dan status kelulusan mahasiswa sesuai{' '}
+              <strong className="text-slate-700">tanggal ujian yang dipilih</strong>. Syarat KOMPETEN:
+              lulus minimal {config.minPassStations}/{config.stations.length} stase (PG ≥{' '}
+              {config.passingGrade}) &amp; rata-rata ≥ {config.passingGrade}.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={loadingRecap}
+              onClick={handleManualRefreshRecap}
+              className="min-h-10 px-3.5 py-2 rounded-lg border border-teal-300 bg-teal-50 hover:bg-teal-100 disabled:opacity-40 text-teal-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingRecap ? 'animate-spin' : ''}`} />
+              <span>{loadingRecap ? 'Memuat...' : 'Segarkan Data'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={exportingPdf || !hasSelectedExamDate || recaps.length === 0}
+              onClick={handleExportPdf}
+              className="min-h-10 px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
+              title="Unduh Laporan Nilai Mahasiswa (PDF) khusus tanggal ujian terpilih"
+            >
+              <FileText className="w-4 h-4" />
+              <span>{exportingPdf ? 'Menyiapkan PDF...' : 'Unduh PDF'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={downloadingFormat !== null || !hasSelectedExamDate || recaps.length === 0}
+              onClick={() => void handleDownloadRecap('xlsx')}
+              className="min-h-10 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-40 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
+              title="Unduh Laporan Nilai Mahasiswa (Excel .xlsx) khusus tanggal ujian terpilih"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>{downloadingFormat === 'xlsx' ? 'Menyiapkan...' : 'Unduh Excel (.xlsx)'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={downloadingFormat !== null || !hasSelectedExamDate || recaps.length === 0}
+              onClick={() => void handleDownloadRecap('csv')}
+              className="min-h-10 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
+              title="Unduh Laporan Nilai Mahasiswa (CSV) khusus tanggal ujian terpilih"
+            >
+              <Download className="w-4 h-4 text-teal-700" />
+              <span>{downloadingFormat === 'csv' ? 'Menyiapkan...' : 'Unduh CSV'}</span>
+            </button>
+            {selectedStudentIds.length > 0 && (
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleRequestDeleteSelectedStudentsScores}
+                className="min-h-10 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Kosongkan Nilai Terpilih ({selectedStudentIds.length})</span>
+              </button>
+            )}
+            {visibleScores.length > 0 && (
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleRequestDeleteScoresByDateSession}
+                className="min-h-10 px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Hapus Data Tanggal/Sesi ({visibleScores.length})</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Mandatory Exam Date Picker Banner */}
+        <div
+          className={`rounded-xl border p-3.5 space-y-2.5 ${
+            hasSelectedExamDate
+              ? 'bg-teal-50/70 border-teal-200'
+              : 'bg-amber-50 border-amber-300'
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800">
+              <Calendar className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>
+                Filter Tanggal Ujian Laporan Nilai (Wajib Pilih Tanggal Sebelum Mengunduh):
+              </span>
+            </div>
+            {hasSelectedExamDate ? (
+              <span className="text-xs font-semibold text-teal-900">
+                Terpilih: {formatIndonesianDate(effectiveExamDate)} · File:{' '}
+                <code className="font-mono text-[11px] bg-white px-1.5 py-0.5 rounded border border-teal-200">
+                  Laporan_Nilai_OSCE_{effectiveExamDate}_...
+                </code>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-800">
+                <AlertCircle className="w-3.5 h-3.5" />
+                Pilih tanggal ujian terlebih dahulu untuk mengaktifkan tombol unduh PDF / Excel / CSV
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                value={localExamDate}
+                onChange={(e) => setLocalExamDate(e.target.value)}
+                aria-label="Pilih Tanggal Ujian Laporan Nilai"
+                className="flex-1 min-h-10 px-3 py-2 rounded-lg border border-teal-300 bg-white text-sm font-mono-tabular font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+              />
+            </div>
+
+            <select
+              value={localSession}
+              onChange={(e) => setLocalSession(Number(e.target.value))}
+              className="min-h-10 px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium"
+            >
+              <option value={0}>Semua Sesi (1–10)</option>
+              {EXAM_SESSION_NUMBERS.map((num) => (
+                <option key={num} value={num}>
+                  Sesi {num}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={groupId}
+              onChange={(e) => setGroupId(e.target.value)}
+              className="min-h-10 px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+            >
+              <option value="ALL">Semua Kelompok ({prodiGroups.length})</option>
+              {prodiGroups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name} ({g.daySession})
+                </option>
+              ))}
+            </select>
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Cari NIM atau nama mahasiswa..."
+                className="w-full min-h-10 pl-9 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-sm"
+              />
+            </div>
+          </div>
+
+          {availableExamDates.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="text-[11px] font-semibold text-slate-600">
+                Tanggal ujian tercatat:
+              </span>
+              {availableExamDates.slice(0, 8).map((iso) => {
+                const active = effectiveExamDate === iso;
+                return (
+                  <button
+                    key={iso}
+                    type="button"
+                    onClick={() => setLocalExamDate(iso)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-teal-700 text-white border-teal-700'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-teal-500'
+                    }`}
+                  >
+                    {formatIndonesianDate(iso)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {actionBanner && (
+          <div
+            className={`px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-medium flex items-center justify-between gap-2 ${
+              actionBanner.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            <span>{actionBanner.text}</span>
+            <button
+              type="button"
+              onClick={() => setActionBanner(null)}
+              className="text-xs font-bold opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 4-Column Summary KPI Bar */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs font-semibold text-slate-500">Total Peserta</div>
+          <div className="text-2xl font-bold font-mono-tabular text-slate-900 mt-1">
+            {summary.total}
+          </div>
+          {summary.tidakHadir > 0 && (
+            <div className="text-[11px] font-semibold text-rose-700 mt-0.5">
+              Tidak Hadir: {summary.tidakHadir}
+            </div>
+          )}
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs font-semibold text-emerald-700">Kompeten</div>
+          <div className="text-2xl font-bold font-mono-tabular text-emerald-700 mt-1">
+            {summary.kompeten}
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs font-semibold text-red-700">Tidak Kompeten</div>
+          <div className="text-2xl font-bold font-mono-tabular text-red-700 mt-1">
+            {summary.tidakKompeten}
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs font-semibold text-amber-700">Dalam Proses</div>
+          <div className="text-2xl font-bold font-mono-tabular text-amber-700 mt-1">
+            {summary.proses}
+          </div>
+        </div>
+      </div>
+
+      {/* Dashboard Ringkasan Nilai (Grafik Distribusi Skor Tervalidasi Per Stase) */}
+      <ScoreSummaryDashboard
+        config={config}
+        scores={effectiveScores}
+        filteredStudents={filteredStudents}
+        selectedGroupLabel={selectedGroupLabel}
+      />
+
+      {/* Live Matrix Table */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {recaps.length === 0 ? (
+          <div className="py-12 text-center text-sm text-slate-500">
+            Belum ada data peserta untuk filter yang dipilih.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left border-collapse">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                <tr>
+                  <th className="px-2.5 py-3 w-10 text-center">
+                    <input
+                      type="checkbox"
+                      aria-label="Pilih semua mahasiswa"
+                      checked={
+                        filteredStudents.length > 0 &&
+                        filteredStudents.every((s) => selectedStudentIds.includes(s.id))
+                      }
+                      onChange={toggleSelectAllVisible}
+                      className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                    />
+                  </th>
+                  <th className="px-3 py-3 text-center w-12">No</th>
+                  <th className="px-3 py-3">NIM</th>
+                  <th className="px-3 py-3 min-w-44">Nama Mahasiswa</th>
+                  <th className="px-3 py-3">Kelas</th>
+                  <th className="px-3 py-3">Kelompok</th>
+                  {config.stations.map((st) => (
+                    <th key={st.id} className="px-3 py-3 text-center min-w-28" title={st.name}>
+                      <div className="font-mono-tabular">Stase {st.order}</div>
+                      <div className="font-normal text-slate-500 truncate max-w-28">{st.name}</div>
+                    </th>
+                  ))}
+                  <th className="px-3 py-3 text-center">Lulus</th>
+                  <th className="px-3 py-3 text-center">Rata-Rata</th>
+                  <th className="px-3 py-3 text-center">Rata Global</th>
+                  <th className="px-3 py-3 text-center min-w-36">Status Akhir</th>
+                  <th className="px-2.5 py-3 text-center w-12">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {recaps.map((rec, idx) => {
+                  const isRowSelected = selectedStudentIds.includes(rec.student.id);
+                  return (
+                    <tr
+                      key={rec.student.id}
+                      className={isRowSelected ? 'bg-rose-50/40' : 'hover:bg-slate-50/80'}
+                    >
+                      <td className="px-2.5 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label={`Pilih ${rec.student.name}`}
+                          checked={isRowSelected}
+                          onChange={() => toggleSelectStudent(rec.student.id)}
+                          className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                        />
+                      </td>
+                      <td className="px-3 py-3 text-center font-mono-tabular text-slate-500">
+                        {idx + 1}
+                      </td>
+                      <td className="px-3 py-3 font-mono-tabular font-semibold text-slate-700">
+                        {rec.student.nim}
+                      </td>
+                      <td className="px-3 py-3 font-medium text-slate-900">{rec.student.name}</td>
+                      <td className="px-3 py-3 text-xs font-medium text-teal-800 whitespace-nowrap">
+                        {rec.student.kelas || '-'}
+                      </td>
+                      <td className="px-3 py-3 text-slate-600 whitespace-nowrap">
+                        {rec.groupName}
+                      </td>
+                      {config.stations.map((st) => {
+                        const sc = rec.stationScores[st.id];
+                        if (!sc) {
+                          return (
+                            <td
+                              key={st.id}
+                              className="px-3 py-3 text-center font-mono-tabular text-slate-300"
+                            >
+                              -
+                            </td>
+                          );
+                        }
+                        return (
+                          <td
+                            key={st.id}
+                            className="px-3 py-3 text-center font-mono-tabular group relative"
+                          >
+                            <div className="inline-flex items-center justify-center gap-1">
+                              <span
+                                className={`font-semibold ${
+                                  sc.passedStation ? 'text-emerald-700' : 'text-red-700'
+                                }`}
+                              >
+                                {sc.finalScore}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={deleting}
+                                onClick={() =>
+                                  handleRequestDeleteSingleScore(
+                                    rec.student,
+                                    `Stase ${st.order} (${st.name})`,
+                                    sc
+                                  )
+                                }
+                                title={`Hapus nilai Stase ${st.order} milik ${rec.student.name}`}
+                                className="opacity-40 group-hover:opacity-100 p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-opacity cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                            {sc.globalRating && (
+                              <div className="text-[11px] font-semibold text-slate-500">
+                                {sc.globalRating} ({sc.globalScore})
+                              </div>
+                            )}
+                          </td>
+                        );
+                      })}
+                      <td className="px-3 py-3 text-center font-mono-tabular font-semibold text-slate-800">
+                        {rec.passedStationsCount}/{rec.totalActiveStations}
+                      </td>
+                      <td className="px-3 py-3 text-center font-mono-tabular font-bold text-slate-900">
+                        {rec.validatedCount > 0 ? rec.averageScore : '-'}
+                      </td>
+                      <td className="px-3 py-3 text-center font-mono-tabular font-semibold text-teal-800">
+                        {rec.averageGlobalScore !== null ? rec.averageGlobalScore : '-'}
+                      </td>
+                      <td className="px-3 py-3 text-center">
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-xs font-bold ${
+                            rec.status === 'KOMPETEN'
+                              ? 'text-emerald-700'
+                              : rec.status === 'TIDAK KOMPETEN'
+                              ? 'text-red-700'
+                              : rec.status === 'TIDAK HADIR'
+                              ? 'text-rose-700'
+                              : 'text-amber-700'
+                          }`}
+                          title={
+                            rec.status === 'TIDAK HADIR'
+                              ? `${rec.student.attendanceStatus || 'Tidak Hadir'}${
+                                  rec.student.attendanceNote ? ` — ${rec.student.attendanceNote}` : ''
+                                }`
+                              : undefined
+                          }
+                        >
+                          {rec.status === 'KOMPETEN' && <CheckCircle2 className="w-4 h-4" />}
+                          {rec.status === 'TIDAK KOMPETEN' && <XCircle className="w-4 h-4" />}
+                          {rec.status === 'TIDAK HADIR' && <UserMinus className="w-4 h-4" />}
+                          {rec.status === 'PROSES' && <Clock className="w-4 h-4" />}
+                          <span>{rec.status}</span>
+                        </span>
+                        {rec.status === 'TIDAK HADIR' && (
+                          <div className="text-[10px] text-rose-700 mt-0.5">
+                            {getAttendanceShortLabel(rec.student.attendanceStatus)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-3 text-center">
+                        {rec.validatedCount > 0 ? (
+                          <button
+                            type="button"
+                            disabled={deleting}
+                            onClick={() => handleRequestDeleteStudentScores(rec.student)}
+                            title={`Hapus semua nilai ${rec.student.name} dari PocketBase`}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <span className="text-xs text-slate-300">-</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Live Participant Notification Dispatch Log */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bell className="w-4 h-4 text-teal-700" />
+            <h3 className="text-base font-bold text-slate-900">
+              Log Notifikasi Otomatis Peserta ({prodiNotifications.length})
+            </h3>
+          </div>
+          <span className="text-xs text-slate-500">
+            Dikirim otomatis saat penguji memvalidasi nilai
+          </span>
+        </div>
+
+        {prodiNotifications.length === 0 ? (
+          <p className="text-sm text-slate-500">
+            Belum ada notifikasi validasi yang terkirim untuk {config.name}.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden max-h-72 overflow-y-auto">
+            {prodiNotifications.map((n) => (
+              <div key={n.id} className="px-4 py-3 flex items-start justify-between gap-4 text-sm">
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-slate-900">
+                    {n.studentName} ({n.nim}) · {n.stationName}
+                  </div>
+                  <div className="text-xs text-slate-600">{n.message}</div>
+                </div>
+                <span className="text-xs font-mono-tabular text-slate-400 whitespace-nowrap">
+                  {new Date(n.createdAt).toLocaleTimeString('id-ID', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {/* Dedicated Separation Callout to Question Evaluation Report Menu */}
+      {onOpenEvaluationReport && (
+        <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <ClipboardCheck className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="text-sm font-bold text-slate-900">
+                Ingin Mengunduh Laporan Hasil Evaluasi Soal?
+              </div>
+              <p className="text-xs text-slate-600">
+                Laporan Hasil Evaluasi Soal (khusus soal yang diujikan pada tanggal terpilih, lengkap
+                dengan statistik kelulusan &amp; seluruh catatan/saran dosen penguji) tersedia pada
+                menu terpisah.
+                {questionFeedbacks.length > 0
+                  ? ` Terdeteksi ${questionFeedbacks.length} catatan penguji pada periode ini.`
+                  : ''}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenEvaluationReport}
+            className="min-h-10 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>Buka Laporan Evaluasi Soal</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      <HardDeleteConfirmModal
+        open={Boolean(deleteDialog)}
+        title={deleteDialog?.title || 'Hapus Data Nilai Permanen'}
+        description={deleteDialog?.description || ''}
+        itemLabel={deleteDialog?.itemLabel}
+        requireBackup={Boolean(deleteDialog?.requireBackup)}
+        summary={
+          deleteDialog
+            ? {
+                scopeLabel: deleteDialog.scopeLabel,
+                studentsCount:
+                  deleteDialog.kind === 'feedback'
+                    ? undefined
+                    : deleteDialog.targetStudents.length,
+                scoresCount:
+                  deleteDialog.kind === 'feedback'
+                    ? undefined
+                    : deleteDialog.targetScores.length,
+                feedbackCount: deleteDialog.kind === 'feedback' ? 1 : undefined,
+              }
+            : undefined
+        }
+        onDownloadBackup={handleDownloadModalBackup}
+        busy={deleting}
+        onCancel={() => !deleting && setDeleteDialog(null)}
+        onConfirm={executeConfirmDelete}
+      />
+    </div>
+  );
+};

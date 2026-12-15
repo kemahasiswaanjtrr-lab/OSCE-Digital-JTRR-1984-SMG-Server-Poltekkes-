@@ -1,0 +1,6 @@
+{
+  "name": "OSCE Digital Terpusat — Radiologi & TRP",
+  "description": "Sistem Penilaian OSCE Digital Terpusat untuk Prodi Radiologi dan Prodi Teknologi Radiologi Pencitraan (TRP) dengan timer sinkron real-time, rubrik terstruktur, dan rekap nilai otomatis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,230 @@
+{
+  "adminCredential": {
+    "username": "KOC",
+    "pinSalt": "8f6e992a2ab08a763ef65a1d2b5c495e",
+    "pinHash": "03130ccd478588079f1b4452e6eada3c564d8d845b91edd60cf9d7ffa4c60fb5305197fcf61c77c339d0236b0173b57afd2181d63ca1805849c3a00c86f0789c",
+    "claimedAt": "2026-12-03T00:00:00.000Z"
+  },
+  "sharedExaminerCredential": {
+    "username": "dosen",
+    "name": "Dosen Penguji",
+    "pinSalt": "36190dc0f594f56dc6a84011c7a2c090",
+    "pinHash": "15996370b6e79fb1a8be909a9cf97ef3111052a5bc46d3944665bd996b9a05c01d593aa1a76331aebe723c3819f0901d946b6e389566db4fdb05e33df3aa063c"
+  },
+  "prodiConfigs": {
+    "radiologi": {
+      "prodiId": "radiologi",
+      "name": "Prodi Radiologi",
+      "shortName": "Radiologi",
+      "totalRotations": 7,
+      "restStationPosition": 4,
+      "defaultCapacity": 7,
+      "divisor": 12,
+      "passingGrade": 75,
+      "minPassStations": 4,
+      "stations": [
+        {
+          "id": "radiologi-stase-1",
+          "order": 1,
+          "name": "Stase 1",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        },
+        {
+          "id": "radiologi-stase-2",
+          "order": 2,
+          "name": "Stase 2",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        },
+        {
+          "id": "radiologi-stase-3",
+          "order": 3,
+          "name": "Stase 3",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        },
+        {
+          "id": "radiologi-stase-4",
+          "order": 4,
+          "name": "Stase 4",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        },
+        {
+          "id": "radiologi-stase-5",
+          "order": 5,
+          "name": "Stase 5",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        },
+        {
+          "id": "radiologi-stase-6",
+          "order": 6,
+          "name": "Stase 6",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        }
+      ]
+    },
+    "trp": {
+      "prodiId": "trp",
+      "name": "Prodi Teknologi Radiologi Pencitraan (TRP)",
+      "shortName": "TRP",
+      "totalRotations": 8,
+      "restStationPosition": 4,
+      "defaultCapacity": 8,
+      "divisor": 12,
+      "passingGrade": 75,
+      "minPassStations": 4,
+      "stations": [
+        {
+          "id": "trp-stase-1",
+          "order": 1,
+          "name": "Stase 1",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        },
+        {
+          "id": "trp-stase-2",
+          "order": 2,
+          "name": "Stase 2",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        },
+        {
+          "id": "trp-stase-3",
+          "order": 3,
+          "name": "Stase 3",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        },
+        {
+          "id": "trp-stase-4",
+          "order": 4,
+          "name": "Stase 4",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        },
+        {
+          "id": "trp-stase-5",
+          "order": 5,
+          "name": "Stase 5",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        },
+        {
+          "id": "trp-stase-6",
+          "order": 6,
+          "name": "Stase 6",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        },
+        {
+          "id": "trp-stase-7",
+          "order": 7,
+          "name": "Stase 7",
+          "activeAspects": [
+            1,
+            3,
+            4,
+            6
+          ]
+        }
+      ]
+    }
+  },
+  "students": [],
+  "groups": [],
+  "examiners": [],
+  "plotting": [],
+  "scores": [],
+  "notifications": [],
+  "questionBank": [],
+  "activeQuestionIds": {
+    "radiologi": {},
+    "trp": {}
+  },
+  "activeGroupIds": {
+    "radiologi": null,
+    "trp": null
+  },
+  "timers": {
+    "radiologi": {
+      "prodiId": "radiologi",
+      "readDuration": 60,
+      "examDuration": 420,
+      "totalRotations": 7,
+      "autoAdvanceRotation": true,
+      "currentRotation": 1,
+      "phase": "IDLE",
+      "previousPhase": null,
+      "remainingSeconds": 60,
+      "pausedBy": null,
+      "lastUpdatedAt": 1796272497676,
+      "lastBellEvent": null
+    },
+    "trp": {
+      "prodiId": "trp",
+      "readDuration": 60,
+      "examDuration": 420,
+      "totalRotations": 8,
+      "autoAdvanceRotation": true,
+      "currentRotation": 1,
+      "phase": "IDLE",
+      "previousPhase": null,
+      "remainingSeconds": 60,
+      "pausedBy": null,
+      "lastUpdatedAt": 1796272497676,
+      "lastBellEvent": null
+    }
+  }
+}

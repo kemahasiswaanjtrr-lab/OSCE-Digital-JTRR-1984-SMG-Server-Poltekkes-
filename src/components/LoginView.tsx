@@ -128,9 +128,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen bg-transparent flex flex-col">
       {/* Clean Top Bar */}
-      <header className="bg-white border-b border-slate-200 px-6 py-3.5">
+      <header className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border-b border-slate-200/90 dark:border-slate-800/90 px-6 py-3.5 shadow-xs">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 sm:gap-4">
             <img
@@ -243,9 +243,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
             />
           </div>
         ) : (
-          <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-lg shadow-slate-900/5 overflow-hidden">
             {/* Left Informational Column */}
-            <div className="lg:col-span-5 bg-slate-900 text-slate-100 p-6 sm:p-8 flex flex-col justify-between gap-8">
+            <div className="lg:col-span-5 bg-slate-900/90 backdrop-blur-sm text-slate-100 p-6 sm:p-8 flex flex-col justify-between gap-8">
               <div className="space-y-4">
                 <p className="text-xs font-semibold text-teal-300 tracking-wide">
                   ROAD · Sistem Penilaian Terintegrasi

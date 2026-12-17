@@ -1935,8 +1935,10 @@ export default function App() {
 
   if (!authStatusLoaded) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
-        Memuat sistem ROAD — Radiology OSCE Assessment Dashboard...
+      <div className="min-h-screen bg-transparent flex items-center justify-center p-4">
+        <div className="px-5 py-3 rounded-xl bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border border-slate-200 dark:border-slate-800 text-sm font-medium text-slate-700 dark:text-slate-200 shadow-sm">
+          Memuat sistem ROAD — Radiology OSCE Assessment Dashboard...
+        </div>
       </div>
     );
   }
@@ -1985,8 +1987,10 @@ export default function App() {
 
   if (!appState) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
-        Menghubungkan ke server real-time...
+      <div className="min-h-screen bg-transparent flex items-center justify-center p-4">
+        <div className="px-5 py-3 rounded-xl bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border border-slate-200 dark:border-slate-800 text-sm font-medium text-slate-700 dark:text-slate-200 shadow-sm">
+          Menghubungkan ke server real-time...
+        </div>
       </div>
     );
   }
@@ -2000,9 +2004,9 @@ export default function App() {
   const [exGroupId, exStationId] = selectedExaminerSlotKey.split('::');
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen bg-transparent flex flex-col">
       {/* 3-Zone Top Bar Contract */}
-      <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 sticky top-0 z-30">
+      <header className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border-b border-slate-200/90 dark:border-slate-800/90 px-4 sm:px-6 py-3 sticky top-0 z-30 shadow-xs">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           {/* Zone 1: Brand */}
           <div className="flex items-center gap-3 min-w-0">
@@ -2129,7 +2133,7 @@ export default function App() {
 
       {/* Tablet / Mobile Navigation Strip for Admin */}
       {user.role === 'admin' && (
-        <div className="xl:hidden bg-white border-b border-slate-200 px-4 py-2 overflow-x-auto">
+        <div className="xl:hidden bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border-b border-slate-200/90 dark:border-slate-800/90 px-4 py-2 overflow-x-auto">
           <div className="flex items-center gap-2">
             {[
               { id: 'timer' as AdminTab, label: 'Timer', icon: Clock },
@@ -2204,7 +2208,7 @@ export default function App() {
         {(user.role === 'it' || (user.role === 'admin' && adminTab === 'timer')) && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
-              <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white border border-slate-200 text-xs sm:text-sm font-semibold text-slate-800">
+              <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border border-slate-200 text-xs sm:text-sm font-semibold text-slate-800">
                 <span className="w-2 h-2 rounded-full bg-teal-600" />
                 <span>
                   Workspace Aktif: {activeProdiConfig.name} ({activeProdiConfig.totalRotations} Rotasi)
@@ -2212,7 +2216,7 @@ export default function App() {
               </div>
 
               <div
-                className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200"
+                className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border border-slate-200"
                 role="group"
                 aria-label="Pilihan Bahasa Suara Pengumuman"
               >

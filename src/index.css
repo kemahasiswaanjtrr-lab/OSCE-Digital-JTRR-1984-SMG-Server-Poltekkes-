@@ -18,15 +18,46 @@
   }
 
   body {
+    position: relative;
+    min-height: 100vh;
     font-family: var(--font-sans);
     background-color: #f8fafc;
     color: #0f172a;
     overflow-x: hidden;
   }
 
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image: url('/bg-jtrr.jpg');
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    opacity: 0.36;
+    transform: translateZ(0);
+  }
+
+  #root {
+    position: relative;
+    z-index: 0;
+  }
+
   html.dark body {
     background-color: #090e17;
     color: #f1f5f9;
+  }
+
+  html.dark body::before {
+    opacity: 0.22;
+  }
+
+  @media print {
+    body::before {
+      display: none;
+    }
   }
 
   html.dark input:not([type="checkbox"]):not([type="radio"]),
@@ -51,14 +82,48 @@
   }
 }
 
-/* Global Low-Glare Clinical Dark Theme Tokens (preserves explicit dark:* overrides) */
+/* Soft Glassmorphism Surfaces over JTRR Building Backdrop (Light & Dark) */
 @layer utilities {
+  :where(html:not(.dark)) :is(header, nav, form, section, article, table, .rounded-xl, .rounded-2xl).bg-white {
+    background-color: rgba(255, 255, 255, 0.85);
+  }
+
+  :where(html:not(.dark)) :is(header, nav, form, section, article, .rounded-xl, .rounded-2xl).bg-white:not(:has(.fixed)) {
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+
+  :where(html:not(.dark)) .fixed :is(.rounded-xl, .rounded-2xl).bg-white {
+    background-color: rgba(255, 255, 255, 0.94);
+  }
+
+  :where(html:not(.dark)) :is(input, select, textarea).bg-white {
+    background-color: rgba(255, 255, 255, 0.92);
+  }
+
+  :where(html:not(.dark)) :is(thead, tfoot).bg-slate-50 {
+    background-color: rgba(248, 250, 252, 0.88);
+  }
+
   :where(html.dark) .bg-white:not([class*="dark:bg-"]) {
     background-color: #111827;
   }
 
+  :where(html.dark) :is(header, nav, form, section, article, table, .rounded-xl, .rounded-2xl).bg-white:not([class*="dark:bg-"]) {
+    background-color: rgba(17, 24, 39, 0.85);
+  }
+
+  :where(html.dark) :is(header, nav, form, section, article, .rounded-xl, .rounded-2xl).bg-white:not([class*="dark:bg-"]):not(:has(.fixed)) {
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+
+  :where(html.dark) .fixed :is(.rounded-xl, .rounded-2xl).bg-white:not([class*="dark:bg-"]) {
+    background-color: rgba(17, 24, 39, 0.95);
+  }
+
   :where(html.dark) .bg-slate-50:not([class*="dark:bg-"]) {
-    background-color: #090e17;
+    background-color: rgba(9, 14, 23, 0.82);
   }
 
   :where(html.dark) .bg-slate-50\/70:not([class*="dark:bg-"]),

@@ -1935,7 +1935,7 @@ export default function App() {
 
   if (!authStatusLoaded) {
     return (
-      <div className="min-h-screen bg-transparent flex items-center justify-center p-4">
+      <div className="road-jtrr-backdrop min-h-screen w-full bg-cover bg-center bg-no-repeat bg-fixed flex items-center justify-center p-4">
         <div className="px-5 py-3 rounded-xl bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border border-slate-200 dark:border-slate-800 text-sm font-medium text-slate-700 dark:text-slate-200 shadow-sm">
           Memuat sistem ROAD — Radiology OSCE Assessment Dashboard...
         </div>
@@ -1987,7 +1987,7 @@ export default function App() {
 
   if (!appState) {
     return (
-      <div className="min-h-screen bg-transparent flex items-center justify-center p-4">
+      <div className="road-jtrr-backdrop min-h-screen w-full bg-cover bg-center bg-no-repeat bg-fixed flex items-center justify-center p-4">
         <div className="px-5 py-3 rounded-xl bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border border-slate-200 dark:border-slate-800 text-sm font-medium text-slate-700 dark:text-slate-200 shadow-sm">
           Menghubungkan ke server real-time...
         </div>
@@ -2004,10 +2004,10 @@ export default function App() {
   const [exGroupId, exStationId] = selectedExaminerSlotKey.split('::');
 
   return (
-    <div className="min-h-screen bg-transparent flex flex-col">
+    <div className="road-jtrr-backdrop min-h-screen w-full bg-cover bg-center bg-no-repeat bg-fixed flex flex-col">
       {/* 3-Zone Top Bar Contract */}
-      <header className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border-b border-slate-200/90 dark:border-slate-800/90 px-4 sm:px-6 py-3 sticky top-0 z-30 shadow-xs">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+      <header className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border-b border-slate-200/90 dark:border-slate-800/90 px-4 sm:px-6 lg:px-10 py-3 sticky top-0 z-30 shadow-xs">
+        <div className="w-full max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3">
           {/* Zone 1: Brand */}
           <div className="flex items-center gap-3 min-w-0">
             <img
@@ -2166,7 +2166,7 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-5 sm:py-6 space-y-6">
         {/* Emergency Pause Notification Panel with Real-Time Quick Reply & Resume (KOC/Admin & Tim IT) */}
         {isTimerController && (
           <KocPauseAlertPanel

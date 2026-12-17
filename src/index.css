@@ -18,7 +18,6 @@
   }
 
   body {
-    position: relative;
     min-height: 100vh;
     font-family: var(--font-sans);
     background-color: #f8fafc;
@@ -26,23 +25,10 @@
     overflow-x: hidden;
   }
 
-  body::before {
-    content: '';
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background-image: url('/bg-jtrr.jpg');
-    background-size: cover;
-    background-position: center;
-    background-repeat: no-repeat;
-    opacity: 0.36;
-    transform: translateZ(0);
-  }
-
-  #root {
-    position: relative;
-    z-index: 0;
+  .road-jtrr-backdrop {
+    background-image:
+      linear-gradient(rgba(248, 250, 252, 0.64), rgba(248, 250, 252, 0.64)),
+      url('/bg-jtrr.jpg');
   }
 
   html.dark body {
@@ -50,13 +36,15 @@
     color: #f1f5f9;
   }
 
-  html.dark body::before {
-    opacity: 0.22;
+  html.dark .road-jtrr-backdrop {
+    background-image:
+      linear-gradient(rgba(9, 14, 23, 0.78), rgba(9, 14, 23, 0.78)),
+      url('/bg-jtrr.jpg');
   }
 
   @media print {
-    body::before {
-      display: none;
+    .road-jtrr-backdrop {
+      background-image: none;
     }
   }
 

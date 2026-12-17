@@ -36,7 +36,7 @@ export class ErrorBoundary extends React.Component<
     const friendly = parseFriendlyDatabaseError(this.state.error);
 
     return (
-      <div className="min-h-screen bg-transparent flex items-center justify-center p-6">
+      <div className="road-jtrr-backdrop min-h-screen w-full bg-cover bg-center bg-no-repeat bg-fixed flex items-center justify-center p-6">
         <div className="max-w-lg w-full bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border border-red-200 rounded-2xl shadow-sm p-6 space-y-4">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-xl bg-red-100 text-red-700 flex items-center justify-center shrink-0">

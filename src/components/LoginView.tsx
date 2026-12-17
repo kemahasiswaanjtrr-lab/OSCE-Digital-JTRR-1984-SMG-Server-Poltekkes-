@@ -128,10 +128,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-transparent flex flex-col">
+    <div className="road-jtrr-backdrop min-h-screen w-full bg-cover bg-center bg-no-repeat bg-fixed flex flex-col">
       {/* Clean Top Bar */}
-      <header className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border-b border-slate-200/90 dark:border-slate-800/90 px-6 py-3.5 shadow-xs">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
+      <header className="bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border-b border-slate-200/90 dark:border-slate-800/90 px-4 sm:px-6 lg:px-10 py-3 shadow-xs">
+        <div className="w-full max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 sm:gap-4">
             <img
               src="/assets/aistudio/1_c0dece82.png"
@@ -196,18 +196,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
       </header>
 
       <main
-        className={`flex-1 flex justify-center p-4 sm:p-8 ${
+        className={`flex-1 min-h-[calc(100vh-80px)] w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-8 flex justify-center ${
           entryMode === 'monitor' || entryMode === 'pb_admin'
             ? 'items-start'
             : 'items-center'
         }`}
       >
         {entryMode === 'monitor' ? (
-          <div className="w-full max-w-7xl">
+          <div className="w-full">
             <MonitorView />
           </div>
         ) : entryMode === 'pb_admin' ? (
-          <div className="w-full max-w-7xl">
+          <div className="w-full">
             <PocketBaseAdminPortal
               pbUser={pbUser}
               authLoading={pbAuthLoading}
@@ -243,9 +243,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
             />
           </div>
         ) : (
-          <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-lg shadow-slate-900/5 overflow-hidden">
+          <div className="w-full max-w-5xl xl:max-w-6xl grid grid-cols-1 lg:grid-cols-12 bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-lg shadow-slate-900/5 overflow-hidden">
             {/* Left Informational Column */}
-            <div className="lg:col-span-5 bg-slate-900/90 backdrop-blur-sm text-slate-100 p-6 sm:p-8 flex flex-col justify-between gap-8">
+            <div className="lg:col-span-5 bg-slate-900/90 backdrop-blur-sm text-slate-100 p-6 sm:p-8 lg:p-9 flex flex-col justify-between gap-6 lg:gap-8">
               <div className="space-y-4">
                 <p className="text-xs font-semibold text-teal-300 tracking-wide">
                   ROAD · Sistem Penilaian Terintegrasi
@@ -273,7 +273,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </div>
 
             {/* Right Login Form */}
-            <div className="lg:col-span-7 p-6 sm:p-8">
+            <div className="lg:col-span-7 p-6 sm:p-8 lg:p-9">
               <form onSubmit={handleSubmit} className="space-y-5">
                 <div>
                   <h2 className="text-xl font-bold text-slate-900">
